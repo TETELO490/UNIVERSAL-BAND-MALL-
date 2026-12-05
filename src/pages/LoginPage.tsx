@@ -199,7 +199,7 @@ export const LoginPage: React.FC = () => {
       const res = await signInWithGoogle();
       if (!res.success) {
         setGoogleError(res.error || 'Google sign-in cancelled');
-      } else {
+      } else if (!res.redirecting) {
         navigateTo('/dashboard');
       }
     } catch (err: any) {

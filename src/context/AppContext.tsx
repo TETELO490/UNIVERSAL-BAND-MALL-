@@ -43,6 +43,7 @@ import {
   markFirestoreQuotaExceeded,
   firebaseConfig,
   supabase,
+  isSupabaseOAuthCallbackPending,
   setAdminSessionToken,
 } from '../supabase';
 import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, BuyTicketAlarmConfig, ActivePaymentAlarm, ActiveBuyTicketAlarm, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment } from '../types';
@@ -244,7 +245,7 @@ interface AppContextType {
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }) => Promise<{ success: boolean; error?: string }>;
+  }) => Promise<{ success: boolean; error?: string; redirecting?: boolean }>;
   setAuthRegistrationLock: (locked: boolean) => void;
   signOutUser: () => Promise<void>;
   deleteMyAccount: () => Promise<{ success: boolean; error?: string }>;
@@ -2312,9 +2313,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const docSnap = await getDoc(userDocRef);
             if (docSnap.exists()) {
               existingData = docSnap.data();
+            } else if (cleanEmail) {
+              const qSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail)));
+              if (!qSnap.empty) {
+                existingData = qSnap.docs[0].data();
+              } else if (isEmailAdmin(cleanEmail)) {
+                const adminSnap = await getDoc(doc(db, 'users', 'user_admin'));
+                if (adminSnap.exists()) {
+                  existingData = adminSnap.data();
+                }
+              }
             }
           } catch (dbErr) {
-            console.warn('Firestore redirect user fetch:', dbErr);
+            console.warn('Supabase redirect user fetch:', dbErr);
           }
 
           const explicitRole = pendingRoleOptions?.role;
@@ -5821,6 +5832,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isAdmin = isEmailAdmin(email) || isDocAdmin;
         if (isAdmin && email) {
           if (localStorage.getItem('ub_admin_session') !== 'true') {
+            if (isSupabaseOAuthCallbackPending()) {
+              return;
+            }
             await signOut(auth).catch(() => {});
             setFirebaseUser(null);
             return;
@@ -6544,7 +6558,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }): Promise<{ success: boolean; error?: string }> => {
+  }): Promise<{ success: boolean; error?: string; redirecting?: boolean }> => {
     if (options?.role && options.role !== 'Customer') {
       return {
         success: false,
@@ -6576,7 +6590,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const idToken = googleUser?.authentication?.idToken || (googleUser as any)?.idToken;
           const accessToken = googleUser?.authentication?.accessToken || (googleUser as any)?.accessToken;
           if (!idToken) {
-            throw new Error('Google Sign-In returned no ID token for lunar-idiom-zggh3. Ensure your Android app SHA-1 and package name are registered in Firebase Console (lunar-idiom-zggh3).');
+            throw new Error('Google Sign-In returned no ID token. Verify your Android app SHA-1, package name (com.universalband.mall), and Web Client ID in Google Cloud Console.');
           }
           const credential = GoogleAuthProvider.credential(idToken, accessToken);
           const userCredential = await signInWithCredential(auth, credential);
@@ -6600,14 +6614,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ) {
             return {
               success: false,
-              error: 'Android Google Sign-In Error 10 (DEVELOPER_ERROR): The APK signing SHA-1 certificate on this build does not match Firebase project "lunar-idiom-zggh3" (package "com.universalband.mall"). Note: VoltBuilder debug builds may use a different SHA-1 than 5e:8f:16:06:2e:32:67:61:ec:0d:59:78:9a:ae:20:c0:8d:2c:67:f9 — add your APK\'s actual SHA-1 in Firebase Console, re-download google-services.json, and rebuild, or log in with Email & Password.',
+              error: 'Android Google Sign-In Error 10 (DEVELOPER_ERROR): The APK signing SHA-1 certificate does not match the OAuth Android client for package "com.universalband.mall" (Client ID: 186057622178-i320v89cavabi40htj1m5kutknbcf2j9.apps.googleusercontent.com). Add your APK\'s SHA-1 in Google Cloud Console, or log in with Email & Password.',
             };
           }
 
           if (errCode === '12500') {
             return {
               success: false,
-              error: 'Android Google Sign-In Error 12500 (SIGN_IN_FAILED): Check that Google Sign-In is enabled in Firebase Authentication, Support Email is set in Firebase Project Settings, and OAuth Consent Screen is configured in Google Cloud (lunar-idiom-zggh3) — or log in with Email & Password.',
+              error: 'Android Google Sign-In Error 12500: Check your Google Cloud OAuth Consent Screen (add test users if in Testing mode, or publish it) and verify Google is enabled in Supabase Authentication → Providers.',
             };
           }
 
@@ -6618,9 +6632,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             };
           }
 
+          if (
+            errCode === 'auth/provider-disabled' ||
+            errCode === 'auth/invalid-audience' ||
+            errCode === 'auth/nonce-mismatch'
+          ) {
+            return { success: false, error: errMsg };
+          }
+
           return {
             success: false,
-            error: `Android Google Sign-In failed${errCode ? ` (Code ${errCode})` : ''}: ${errMsg || 'Please check Firebase setup for lunar-idiom-zggh3 or log in with Email & Password.'}`,
+            error: `Android Google Sign-In failed${errCode ? ` (${errCode})` : ''}: ${errMsg || 'Check Supabase Google provider settings or log in with Email & Password.'}`,
           };
         }
       } else {
@@ -6634,7 +6656,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         try {
           result = await signInWithPopup(auth, provider);
         } catch (popupErr: any) {
-          console.log('Google sign-in popup error code:', popupErr?.code, popupErr?.message);
+          console.log('Google sign-in popup/OAuth code:', popupErr?.code, popupErr?.message);
           const code = popupErr?.code || '';
           const msg = popupErr?.message || '';
 
@@ -6653,21 +6675,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (options?.role) {
               sessionStorage.setItem('ub_pending_google_role', JSON.stringify(options));
             }
-            return { success: true };
+            return { success: true, redirecting: true };
           }
 
           if (
             code === 'auth/popup-blocked' ||
-            code === 'auth/operation-not-supported' ||
-            msg.includes('popup-blocked') ||
-            msg.includes('operation-not-supported')
+            msg.includes('popup-blocked')
           ) {
             try {
               if (options?.role) {
                 sessionStorage.setItem('ub_pending_google_role', JSON.stringify(options));
               }
               await signInWithRedirect(auth, provider);
-              return { success: true };
+              return { success: true, redirecting: true };
             } catch (redirErr: any) {
               console.error('signInWithRedirect fallback error:', redirErr);
               throw redirErr;
@@ -6688,19 +6708,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         setFirebaseUser(u);
 
-        // Check if user document already exists in Firestore
+        // Check if user document already exists by UID or email
         let existingData: any = null;
         const userDocRef = doc(db, 'users', u.uid);
         try {
           const docSnap = await getDoc(userDocRef);
           if (docSnap.exists()) {
             existingData = docSnap.data();
+          } else if (cleanEmail) {
+            const qSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail)));
+            if (!qSnap.empty) {
+              existingData = qSnap.docs[0].data();
+            } else if (isEmailAdmin(cleanEmail)) {
+              const adminSnap = await getDoc(doc(db, 'users', 'user_admin'));
+              if (adminSnap.exists()) {
+                existingData = adminSnap.data();
+              }
+            }
           }
         } catch (dbErr) {
-          console.warn('Firestore Google user fetch:', dbErr);
+          console.warn('Supabase Google user fetch:', dbErr);
         }
 
-        // Check if existing Firestore user is a pending/rejected non-Customer account
+        // Check if existing user is a pending/rejected non-Customer account
         const existingRole = existingData?.role || 'Customer';
         const isExistingNonCustomer =
           existingRole === 'Event Organiser' ||
@@ -6777,7 +6807,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             existingData = { ...existingData, customerQrId: custQrId };
           }
         } catch (dbErr) {
-          console.warn('Firestore Google user sync:', dbErr);
+          console.warn('Supabase Google user sync:', dbErr);
         }
 
         const gProfile: UserProfile = {
@@ -6863,12 +6893,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const errMsg = error?.message || error?.error || String(error);
       let displayError = 'Google sign-in failed. Please try again.';
 
-      if (errCode === 'auth/unauthorized-domain' || errMsg.includes('unauthorized-domain')) {
-        const hostname = typeof window !== 'undefined' ? window.location.hostname : 'remix-universal-band-app-5861.ai.studio';
-        displayError = `Domain not authorized for Google Sign-In. Add "${hostname}" and "remix-universal-band-app-5861.ai.studio" to Authorized Domains in your Firebase Console (Authentication > Settings > Authorized Domains), or log in with Email and Password.`;
+      if (
+        errCode === 'auth/provider-disabled' ||
+        errCode === 'auth/invalid-audience' ||
+        errCode === 'auth/nonce-mismatch'
+      ) {
+        displayError = errMsg;
+      } else if (errCode === 'auth/unauthorized-domain' || errMsg.includes('unauthorized-domain')) {
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        displayError = `URL not authorized in Supabase. Add "${origin}/**" under Supabase Dashboard → Authentication → URL Configuration → Redirect URLs.`;
       } else if (errCode === 'auth/invalid-continue-uri' || errMsg.includes('invalid-continue-uri')) {
-        const origin = typeof window !== 'undefined' ? window.location.origin : 'remix-universal-band-app-5861.ai.studio';
-        displayError = `Invalid continue URI. Ensure "${origin}" is added to Authorized Domains in your Firebase Console (Authentication > Settings > Authorized Domains).`;
+        const origin = typeof window !== 'undefined' ? window.location.origin : '';
+        displayError = `Redirect URL not allowed. Add "${origin}/**" under Supabase Dashboard → Authentication → URL Configuration → Redirect URLs.`;
       } else if (
         errCode === 'auth/popup-closed-by-user' ||
         errMsg.includes('closed-by-user') ||
@@ -6878,9 +6914,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } else if (errCode === 'auth/popup-blocked') {
         displayError = 'Popup was blocked by the browser. Please allow popups or use Email & Password.';
       } else if (errCode === 'auth/operation-not-supported') {
-        displayError = 'Google sign-in is not supported in this preview iframe. Please log in with Email & Password.';
-      } else if (errMsg.includes('Something went wrong') || errMsg.includes('10:') || errMsg.includes('DEVELOPER_ERROR')) {
-        displayError = 'Connected to Firebase (lunar-idiom-zggh3). Note: Native Google Sign-In requires your Android package name & SHA-1 fingerprint registered in Firebase Console, or you can log in directly with Email & Password.';
+        displayError = errMsg || 'Google blocks sign-in inside embedded preview windows. Open the app in a full browser tab (Shared App URL) or use Email & Password.';
+      } else if (errMsg.includes('10:') || errMsg.includes('DEVELOPER_ERROR')) {
+        displayError = 'Android Google Sign-In Error 10: Verify your APK SHA-1 and package name (com.universalband.mall) in Google Cloud Console, and enable Google in Supabase Authentication → Providers.';
       } else if (errMsg) {
         displayError = errMsg;
       }

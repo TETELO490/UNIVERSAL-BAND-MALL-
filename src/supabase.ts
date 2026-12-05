@@ -40,6 +40,50 @@ export const supabaseConfig = {
 // Backwards-compatible alias for UI components displaying authDomain / oAuthClientId
 export const firebaseConfig = supabaseConfig;
 
+const INITIAL_URL_OAUTH = (() => {
+  if (typeof window === 'undefined') {
+    return { hasCallbackParams: false, oauthError: '' };
+  }
+  try {
+    const search = window.location.search || '';
+    const hashRaw = window.location.hash.startsWith('#')
+      ? window.location.hash.slice(1)
+      : window.location.hash || '';
+    const searchParams = new URLSearchParams(search);
+    const hashParams = new URLSearchParams(hashRaw);
+    const typeParam = searchParams.get('type') || hashParams.get('type');
+    const isRecovery =
+      typeParam === 'recovery' || window.location.pathname.startsWith('/reset-password');
+    const hasCodeOrToken =
+      !isRecovery &&
+      (searchParams.has('code') || hashParams.has('access_token'));
+    const errDesc =
+      searchParams.get('error_description') ||
+      hashParams.get('error_description') ||
+      searchParams.get('error') ||
+      hashParams.get('error') ||
+      '';
+    return {
+      hasCallbackParams: hasCodeOrToken,
+      oauthError: errDesc,
+    };
+  } catch {
+    return { hasCallbackParams: false, oauthError: '' };
+  }
+})();
+
+export function isSupabaseOAuthCallbackPending(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return (
+      INITIAL_URL_OAUTH.hasCallbackParams ||
+      sessionStorage.getItem('ub_supabase_oauth_pending') === 'google'
+    );
+  } catch {
+    return INITIAL_URL_OAUTH.hasCallbackParams;
+  }
+}
+
 export const supabase: SupabaseClient = createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: {
     persistSession: true,
@@ -114,6 +158,33 @@ function makeAuthError(code: string, message: string): Error & { code: string } 
 function mapSupabaseAuthError(error: any): Error & { code: string } {
   const msg = String(error?.message || error || 'Authentication error');
   const lower = msg.toLowerCase();
+  if (
+    lower.includes('provider is not enabled') ||
+    lower.includes('unsupported provider')
+  ) {
+    return makeAuthError(
+      'auth/provider-disabled',
+      'Google Sign-In is turned OFF in Supabase. Enable Google under Supabase Dashboard → Authentication → Sign In / Providers → Google.'
+    );
+  }
+  if (lower.includes('unacceptable audience') || lower.includes('audience')) {
+    return makeAuthError(
+      'auth/invalid-audience',
+      'Google Client ID is not authorized in Supabase. Add 186057622178-i320v89cavabi40htj1m5kutknbcf2j9.apps.googleusercontent.com under Authorized Client IDs in Supabase → Authentication → Providers → Google.'
+    );
+  }
+  if (lower.includes('nonce')) {
+    return makeAuthError(
+      'auth/nonce-mismatch',
+      'Native Google sign-in requires "Skip nonce checks" turned ON in Supabase → Authentication → Providers → Google.'
+    );
+  }
+  if (lower.includes('redirect') && (lower.includes('not allowed') || lower.includes('invalid'))) {
+    return makeAuthError(
+      'auth/invalid-continue-uri',
+      'This app URL is not listed in Supabase → Authentication → URL Configuration → Redirect URLs.'
+    );
+  }
   if (lower.includes('invalid login credentials') || lower.includes('invalid_credentials')) {
     return makeAuthError('auth/invalid-credential', 'Invalid email or password.');
   }
@@ -341,6 +412,28 @@ export class GoogleAuthProvider {
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
+function getCleanOAuthRedirectUrl(): string | undefined {
+  if (typeof window === 'undefined') return undefined;
+  try {
+    const origin = window.location.origin;
+    if (!origin || origin.startsWith('capacitor:') || origin.startsWith('file:')) {
+      return 'https://universalbandmall.co.za';
+    }
+    return origin;
+  } catch {
+    return undefined;
+  }
+}
+
+function isEmbeddedIframe(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    return true;
+  }
+}
+
 export async function signInWithCredential(
   _authInstance: SupabaseAuthWrapper,
   credential: { idToken?: string; accessToken?: string }
@@ -351,10 +444,9 @@ export async function signInWithCredential(
   const { data, error } = await supabase.auth.signInWithIdToken({
     provider: 'google',
     token: credential.idToken,
-    access_token: credential.accessToken,
   });
   if (error || !data.user) {
-    throw mapSupabaseAuthError(error);
+    throw mapSupabaseAuthError(error || 'Could not sign in with Google ID token.');
   }
   const mapped = mapSupabaseUser(data.user, data.session)!;
   auth.currentUser = mapped;
@@ -365,14 +457,41 @@ export async function signInWithPopup(
   _authInstance: SupabaseAuthWrapper,
   _provider?: GoogleAuthProvider
 ): Promise<{ user: AppAuthUser }> {
+  const redirectTo = getCleanOAuthRedirectUrl();
+
+  if (isEmbeddedIframe()) {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: 'google',
+      options: {
+        redirectTo,
+        queryParams: { prompt: 'select_account' },
+        skipBrowserRedirect: true,
+      },
+    });
+    if (error) throw mapSupabaseAuthError(error);
+    throw makeAuthError(
+      'auth/operation-not-supported',
+      'Google blocks account login inside embedded preview windows. Open the app in a full browser tab (Shared App URL) or use the Android APK to tap your Google account.'
+    );
+  }
+
+  try {
+    sessionStorage.setItem('ub_supabase_oauth_pending', 'google');
+  } catch {}
+
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      redirectTo,
       queryParams: { prompt: 'select_account' },
     },
   });
-  if (error) throw mapSupabaseAuthError(error);
+  if (error) {
+    try {
+      sessionStorage.removeItem('ub_supabase_oauth_pending');
+    } catch {}
+    throw mapSupabaseAuthError(error);
+  }
   throw makeAuthError('auth/redirect-initiated', 'Redirecting to Google Sign-In...');
 }
 
@@ -380,31 +499,96 @@ export async function signInWithRedirect(
   _authInstance: SupabaseAuthWrapper,
   _provider?: GoogleAuthProvider
 ): Promise<void> {
+  try {
+    sessionStorage.setItem('ub_supabase_oauth_pending', 'google');
+  } catch {}
   const { error } = await supabase.auth.signInWithOAuth({
     provider: 'google',
     options: {
-      redirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+      redirectTo: getCleanOAuthRedirectUrl(),
       queryParams: { prompt: 'select_account' },
     },
   });
-  if (error) throw mapSupabaseAuthError(error);
+  if (error) {
+    try {
+      sessionStorage.removeItem('ub_supabase_oauth_pending');
+    } catch {}
+    throw mapSupabaseAuthError(error);
+  }
 }
 
 export async function getRedirectResult(
   _authInstance: SupabaseAuthWrapper
 ): Promise<{ user: AppAuthUser } | null> {
   try {
-    const { data } = await supabase.auth.getSession();
+    const pendingFlag =
+      typeof window !== 'undefined'
+        ? sessionStorage.getItem('ub_supabase_oauth_pending') === 'google'
+        : false;
+
+    if (INITIAL_URL_OAUTH.oauthError) {
+      try {
+        sessionStorage.removeItem('ub_supabase_oauth_pending');
+      } catch {}
+      throw mapSupabaseAuthError(INITIAL_URL_OAUTH.oauthError);
+    }
+
+    if (!INITIAL_URL_OAUTH.hasCallbackParams && !pendingFlag) {
+      return null;
+    }
+
+    let { data } = await supabase.auth.getSession();
+
+    if (!data?.session?.user && INITIAL_URL_OAUTH.hasCallbackParams) {
+      await new Promise<void>((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (!settled) {
+            settled = true;
+            resolve();
+          }
+        };
+        const timer = setTimeout(() => {
+          sub?.subscription?.unsubscribe();
+          finish();
+        }, 2500);
+        const { data: sub } = supabase.auth.onAuthStateChange((event, session) => {
+          if (session?.user && (event === 'SIGNED_IN' || event === 'INITIAL_SESSION')) {
+            clearTimeout(timer);
+            sub?.subscription?.unsubscribe();
+            finish();
+          }
+        });
+      });
+      const retry = await supabase.auth.getSession();
+      data = retry.data;
+    }
+
+    try {
+      sessionStorage.removeItem('ub_supabase_oauth_pending');
+    } catch {}
+
     const u = data?.session?.user;
     if (!u) return null;
+
     const provider = String((u.app_metadata as any)?.provider || '');
-    if (provider === 'google' && typeof window !== 'undefined' && (window.location.hash.includes('access_token') || window.location.search.includes('code='))) {
+    const hasGoogleIdentity =
+      provider === 'google' ||
+      (Array.isArray(u.identities) && u.identities.some((id) => id.provider === 'google'));
+
+    if (hasGoogleIdentity) {
       const mapped = mapSupabaseUser(u, data.session);
-      if (mapped) return { user: mapped };
+      if (mapped) {
+        auth.currentUser = mapped;
+        return { user: mapped };
+      }
     }
     return null;
-  } catch {
-    return null;
+  } catch (err) {
+    try {
+      sessionStorage.removeItem('ub_supabase_oauth_pending');
+    } catch {}
+    throw err;
   }
 }
 

@@ -900,7 +900,7 @@ export const ProfilePage: React.FC = () => {
               </div>
               <div>
                 <span className="text-sm font-semibold text-white tracking-tight group-hover:text-yellow-300 transition-colors block">
-                  {firebaseUser ? 'Google Account Connected' : 'Connect Google Firebase Account'}
+                  {firebaseUser ? 'Google Account Connected' : 'Connect Google Account'}
                 </span>
                 <span className="text-[11px] text-gray-400 block">
                   {firebaseUser ? firebaseUser.email : 'Sync across devices & live cloud'}
