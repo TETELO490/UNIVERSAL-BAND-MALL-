@@ -1,9 +1,16 @@
 import React, { useState, useRef, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { db, storage } from '../firebase';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import {
+  db,
+  storage,
+  ref,
+  uploadBytes,
+  getDownloadURL,
+  doc,
+  setDoc,
+  getDoc,
+} from '../supabase';
 import { compressImageForUpload } from '../utils/imageUploadHelper';
-import { doc, setDoc, getDoc } from 'firebase/firestore';
 import { ensurePhotosPermission } from '../utils/nativePermissions';
 import { isAuthorizedAdminEmail } from '../utils/cryptoHelper';
 import {

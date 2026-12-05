@@ -2,12 +2,11 @@ import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CartItem } from '../../types';
 import {
-  buildSnapScanUrl,
-  getPublicSnapCode,
+  createSnapScanPayment,
   openSnapScanLink,
   recordSnapScanOrder,
-  recordSnapScanRetryAttempt,
 } from '../../utils/snapscanHelper';
+import { SnapScanWebViewModal } from '../modals/SnapScanWebViewModal';
 import {
   X,
   Trash2,
@@ -33,8 +32,7 @@ import { LocationPickerModal } from '../modals/LocationPickerModal';
 import { MALL_FEES, calculatePlatformFee } from '../../utils/mallFees';
 import { formatGeolocationError, isBannedLocation } from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { doc, setDoc, db } from '../../supabase';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -101,7 +99,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     return currentUser?.phone || localStorage.getItem('ub_checkout_phone') || '';
   });
   
-  const [paymentMethod, setPaymentMethod] = useState<'Capitec Pay' | 'Ozow' | 'PayShap' | 'SnapScan' | 'Wallet'>('Capitec Pay');
+  const [paymentMethod, setPaymentMethod] = useState<'Capitec Pay' | 'Ozow' | 'SnapScan' | 'Wallet'>('SnapScan');
   const [snapScanConfirmation, setSnapScanConfirmation] = useState<{
     orderDocId: string;
     orderNumber: string;
@@ -367,11 +365,6 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
       }
 
       if (paymentMethod === 'SnapScan') {
-        const snapCode = await getPublicSnapCode();
-        if (!snapCode) {
-          setErrorMessage('SnapScan is not configured yet. Please ask the admin to save the SnapCode in Admin Settings.');
-          return;
-        }
         const payRands = externalAmount > 0 ? externalAmount : total;
         const snapRecord = await recordSnapScanOrder({
           totalRands: payRands,
@@ -380,15 +373,22 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           customerName: customerName.trim() || currentUser?.name || 'Customer',
           customerPhone: cleanPhone,
         });
-        const snapUrl = buildSnapScanUrl(payRands, snapRecord.orderNumber, snapCode);
-        openSnapScanLink(snapUrl);
+        const paymentRes = await createSnapScanPayment({
+          amountInRands: payRands,
+          orderNumber: snapRecord.orderNumber,
+        });
+        if (!paymentRes.success || !paymentRes.paymentUrl) {
+          setErrorMessage(paymentRes.error || 'SnapScan is not configured yet.');
+          return;
+        }
+        openSnapScanLink(paymentRes.paymentUrl);
         setSnapScanConfirmation({
           orderDocId: snapRecord.id,
           orderNumber: snapRecord.orderNumber,
           totalRands: payRands,
           pressedPayLabel: snapRecord.pressedPayLabel,
           attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
-          snapUrl,
+          snapUrl: paymentRes.paymentUrl,
         });
         return;
       }
@@ -409,91 +409,30 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
   if (snapScanConfirmation) {
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-        <div className="w-full max-w-sm bg-white text-black rounded-3xl p-6 shadow-2xl text-center space-y-4 border-2 border-[#0D47A1]">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-emerald-100 text-emerald-600 flex items-center justify-center">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-center gap-2">
-              <div className="text-3xl font-black tracking-tight text-[#0D47A1]">
-                {snapScanConfirmation.orderNumber}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(snapScanConfirmation.orderNumber);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 border border-blue-200 text-[10px] font-bold text-[#0D47A1] cursor-pointer"
-                title="Copy Order Number"
-              >
-                Copy
-              </button>
-            </div>
-            <h2 className="text-lg font-black text-gray-900">
-              Payment is under review
-            </h2>
-            <p className="text-xs font-bold text-gray-700">
-              Total: <strong className="text-gray-900">R{snapScanConfirmation.totalRands.toFixed(2)}</strong> •{' '}
-              <span className="text-amber-700">{snapScanConfirmation.pressedPayLabel}</span>
-            </p>
-            {snapScanConfirmation.attempts.length > 0 && (
-              <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
-                {snapScanConfirmation.attempts.map((t, i) => (
-                  <span
-                    key={`cart-att-${i}`}
-                    className="text-[10px] font-mono font-bold text-[#0D47A1] bg-blue-50 border border-blue-200 px-2 py-0.5 rounded-lg"
-                  >
-                    Attempt #{i + 1} · {t}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="space-y-2 pt-1">
-            <button
-              type="button"
-              onClick={async () => {
-                const hhmm = await recordSnapScanRetryAttempt(snapScanConfirmation.orderDocId);
-                setSnapScanConfirmation((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        pressedPayLabel: `Pressed PAY at ${hhmm}`,
-                        attempts: [...prev.attempts, hhmm],
-                      }
-                    : prev
-                );
-                openSnapScanLink(snapScanConfirmation.snapUrl);
-              }}
-              className="w-full min-h-[46px] bg-[#0D47A1] hover:bg-blue-900 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <span>PAY AGAIN / Retry Payment • R{snapScanConfirmation.totalRands.toFixed(2)}</span>
-            </button>
-            <p className="text-[11px] text-gray-600 leading-snug px-1">
-              You do NOT need to install SnapScan. You can pay with Card on the next page.
-            </p>
-            <a
-              href={snapScanConfirmation.snapUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[42px] bg-blue-50 hover:bg-blue-100 border border-[#0D47A1]/40 text-[#0D47A1] font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition"
-            >
-              <span>Open Payment Page Again</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                setSnapScanConfirmation(null);
-                onClose();
-              }}
-              className="w-full min-h-[44px] bg-gray-100 hover:bg-gray-200 text-gray-800 font-bold text-xs rounded-xl transition cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      </div>
+      <SnapScanWebViewModal
+        isOpen={true}
+        orderDocId={snapScanConfirmation.orderDocId}
+        orderNumber={snapScanConfirmation.orderNumber}
+        totalRands={snapScanConfirmation.totalRands}
+        pressedPayLabel={snapScanConfirmation.pressedPayLabel}
+        attempts={snapScanConfirmation.attempts}
+        paymentUrl={snapScanConfirmation.snapUrl}
+        onAttemptAdded={(hhmm) => {
+          setSnapScanConfirmation((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  pressedPayLabel: `Pressed PAY at ${hhmm}`,
+                  attempts: [...prev.attempts, hhmm],
+                }
+              : prev
+          );
+        }}
+        onClose={() => {
+          setSnapScanConfirmation(null);
+          onClose();
+        }}
+      />
     );
   }
 
@@ -1102,21 +1041,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                     <span className="text-[9px] opacity-80 mt-0.5">Instant Bank Transfer</span>
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('PayShap')}
-                    className={`p-2 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
-                      paymentMethod === 'PayShap'
-                        ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
-                        : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    <div className="text-[11px] font-black flex items-center gap-1">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-400" />
-                      <span>PayShap</span>
-                    </div>
-                    <span className="text-[9px] opacity-80 mt-0.5">Real-time Shap ID</span>
-                  </button>
+
 
                   <button
                     type="button"

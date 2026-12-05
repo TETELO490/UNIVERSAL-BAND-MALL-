@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { db } from '../firebase';
 import {
+  db,
   collection,
   query,
   where,
@@ -12,7 +12,7 @@ import {
   updateDoc,
   addDoc,
   serverTimestamp,
-} from 'firebase/firestore';
+} from '../supabase';
 import {
   Radio,
   CheckCircle2,

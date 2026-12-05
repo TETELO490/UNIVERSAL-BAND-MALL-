@@ -16,8 +16,7 @@ import {
   Lock,
 } from 'lucide-react';
 import { searchCustomerByIdOrPhone, VerifiedCustomerProfile } from '../utils/customerDirectory';
-import { collection, doc, setDoc, getDocs, serverTimestamp } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, doc, setDoc, getDocs, serverTimestamp, db } from '../supabase';
 import confetti from 'canvas-confetti';
 
 interface NfcLogItem {

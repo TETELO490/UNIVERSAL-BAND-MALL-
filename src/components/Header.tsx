@@ -134,10 +134,10 @@ export const Header: React.FC = () => {
             /* Unregistered/Logged-out User Header Action */
             !isAuthPage && (
               <button
-                onClick={() => navigateTo('/register')}
+                onClick={() => navigateTo('/login')}
                 className="px-3 py-1 rounded-full bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold text-xs active:scale-95 transition-all shadow-sm cursor-pointer"
               >
-                Register / Login
+                Log In
               </button>
             )
           ) : (
@@ -328,6 +328,17 @@ export const Header: React.FC = () => {
                     <button
                       onClick={() => {
                         setDropdownOpen(false);
+                        navigateTo('/admin/snapscan-settings');
+                      }}
+                      className="w-full text-left px-3 py-2 text-xs text-emerald-400 hover:bg-white/5 flex items-center gap-2 font-bold"
+                    >
+                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
+                      <span>SnapScan API Keys (Admin)</span>
+                    </button>
+
+                    <button
+                      onClick={() => {
+                        setDropdownOpen(false);
                         navigateTo('/api-settings');
                       }}
                       className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold"
@@ -370,7 +381,7 @@ export const Header: React.FC = () => {
                   </>
                 )}
 
-                {/* Login / Register Quick Navigation */}
+                {/* Login Quick Navigation */}
                 <button
                   onClick={() => {
                     setDropdownOpen(false);
@@ -380,17 +391,6 @@ export const Header: React.FC = () => {
                 >
                   <User className="w-3.5 h-3.5 text-[#FACC15]" />
                   <span>Log In to Account</span>
-                </button>
-
-                <button
-                  onClick={() => {
-                    setDropdownOpen(false);
-                    navigateTo('/register');
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-yellow-400 hover:bg-white/5 flex items-center gap-2"
-                >
-                  <Sparkles className="w-3.5 h-3.5 text-[#FACC15]" />
-                  <span>Register New Account</span>
                 </button>
 
                 {/* Google Auth Status / Action */}

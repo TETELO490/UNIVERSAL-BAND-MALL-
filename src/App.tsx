@@ -54,6 +54,8 @@ const EventDetailPage = lazyWithRetry(() => import('./pages/EventDetailPage').th
 const FoodMenuPage = lazyWithRetry(() => import('./pages/FoodMenuPage').then(m => ({ default: m.FoodMenuPage })));
 const RegisterPage = lazyWithRetry(() => import('./pages/RegisterPage').then(m => ({ default: m.RegisterPage })));
 const LoginPage = lazyWithRetry(() => import('./pages/LoginPage').then(m => ({ default: m.LoginPage })));
+const ForgotPasswordPage = lazyWithRetry(() => import('./pages/ForgotPasswordPage').then(m => ({ default: m.ForgotPasswordPage })));
+const ResetPasswordPage = lazyWithRetry(() => import('./pages/ResetPasswordPage').then(m => ({ default: m.ResetPasswordPage })));
 const WalletPage = lazyWithRetry(() => import('./pages/WalletPage').then(m => ({ default: m.WalletPage })));
 const TicketsPage = lazyWithRetry(() => import('./pages/TicketsPage').then(m => ({ default: m.TicketsPage })));
 const ProfilePage = lazyWithRetry(() => import('./pages/ProfilePage').then(m => ({ default: m.ProfilePage })));
@@ -79,7 +81,10 @@ const AdminBuyTicketAlarmPage = lazyWithRetry(() => import('./pages/AdminBuyTick
 const PayshapTopUpPage = lazyWithRetry(() => import('./pages/PayshapTopUpPage').then(m => ({ default: m.PayshapTopUpPage })));
 const SnapScanOrdersPage = lazyWithRetry(() => import('./pages/SnapScanOrdersPage').then(m => ({ default: m.SnapScanOrdersPage })));
 const AdminSnapScanSettingsPage = lazyWithRetry(() => import('./pages/AdminSnapScanSettingsPage').then(m => ({ default: m.AdminSnapScanSettingsPage })));
+const AdminPayAtSettingsPage = lazyWithRetry(() => import('./pages/AdminPayAtSettingsPage').then(m => ({ default: m.AdminPayAtSettingsPage })));
 const AdminGiveTicketPage = lazyWithRetry(() => import('./pages/AdminGiveTicketPage').then(m => ({ default: m.AdminGiveTicketPage })));
+const CheckoutSuccessPage = lazyWithRetry(() => import('./pages/CheckoutSuccessPage').then(m => ({ default: m.CheckoutSuccessPage })));
+const CheckoutFailedPage = lazyWithRetry(() => import('./pages/CheckoutFailedPage').then(m => ({ default: m.CheckoutFailedPage })));
 
 // Lazy load modals on demand
 const WalletModal = lazyWithRetry(() => import('./components/modals/WalletModal').then(m => ({ default: m.WalletModal })));
@@ -101,6 +106,7 @@ const EventFoodPreOrderModal = lazyWithRetry(() => import('./components/modals/E
 const DriverDashboardModal = lazyWithRetry(() => import('./components/modals/DriverDashboardModal').then(m => ({ default: m.DriverDashboardModal })));
 const TicketHistoryModal = lazyWithRetry(() => import('./components/modals/TicketHistoryModal').then(m => ({ default: m.TicketHistoryModal })));
 const CustomerSupportModal = lazyWithRetry(() => import('./components/modals/CustomerSupportModal').then(m => ({ default: m.CustomerSupportModal })));
+const PayAtWebViewModal = lazyWithRetry(() => import('./components/modals/PayAtWebViewModal').then(m => ({ default: m.PayAtWebViewModal })));
 
 const ViewLoadingFallback: React.FC = () => (
   <div className="min-h-[50vh] flex flex-col items-center justify-center space-y-3 py-16">
@@ -147,9 +153,9 @@ const AppContent: React.FC = () => {
   const roleLower = (currentUser?.role || '').toLowerCase();
   const isAdmin = Boolean(
     isUserLoggedIn &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
-    localStorage.getItem('ub_admin_session') === 'true' &&
-    sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
+      (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
+      localStorage.getItem('ub_admin_session') === 'true' &&
+      sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
   );
   const isPromoter =
     isUserLoggedIn &&
@@ -173,7 +179,13 @@ const AppContent: React.FC = () => {
     !isAuthorizedAdminEmail(firebaseUser.email || undefined)
   );
 
-  if (needsEmailVerification) {
+  const isPasswordResetRoute =
+    currentRoute === '/forgot-password' ||
+    currentRoute.startsWith('/forgot-password?') ||
+    currentRoute === '/reset-password' ||
+    currentRoute.startsWith('/reset-password?');
+
+  if (needsEmailVerification && !isPasswordResetRoute) {
     return <EmailVerificationScreen />;
   }
 
@@ -215,14 +227,20 @@ const AppContent: React.FC = () => {
       return <RefundPolicyPage />;
     }
 
-    // 2. Register & Signup Pages (ALWAYS accessible so users can register a new account)
+    // 2. Register & Signup Pages (Temporarily bypassed -> direct to LoginPage)
     if (currentRoute === '/register' || currentRoute === '/signup') {
-      return <RegisterPage />;
+      return <LoginPage />;
     }
 
-    // 3. Login & Switch User Pages (ALWAYS accessible so users can log in or switch accounts)
+    // 3. Login, Forgot Password & Reset Password Pages (ALWAYS accessible)
     if (currentRoute === '/login' || currentRoute === '/signin') {
       return <LoginPage />;
+    }
+    if (currentRoute === '/forgot-password' || currentRoute.startsWith('/forgot-password?')) {
+      return <ForgotPasswordPage />;
+    }
+    if (currentRoute === '/reset-password' || currentRoute.startsWith('/reset-password?')) {
+      return <ResetPasswordPage />;
     }
 
     // 4. Discovery, Events & Catalog (Accessible to everyone - NO login wall)
@@ -238,6 +256,47 @@ const AppContent: React.FC = () => {
     if (currentRoute === '/menu' || currentRoute === '/food') {
       return <FoodMenuPage />;
     }
+    if (currentRoute === '/checkout/success' || currentRoute.startsWith('/checkout/success?')) {
+      return <CheckoutSuccessPage />;
+    }
+    if (
+      currentRoute === '/checkout/failed' ||
+      currentRoute.startsWith('/checkout/failed?') ||
+      currentRoute === '/checkout/cancelled' ||
+      currentRoute.startsWith('/checkout/cancelled?')
+    ) {
+      return <CheckoutFailedPage />;
+    }
+    if (currentRoute === '/checkout/payat' || currentRoute.startsWith('/checkout/payat?')) {
+      const search = typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      const statusParam = String(search?.get('status') || '').toLowerCase();
+      if (statusParam === 'success' || statusParam === 'paid' || statusParam === 'completed') {
+        return <CheckoutSuccessPage />;
+      }
+      if (
+        statusParam === 'failed' ||
+        statusParam === 'cancelled' ||
+        statusParam === 'canceled' ||
+        statusParam === 'declined' ||
+        statusParam === 'error'
+      ) {
+        return <CheckoutFailedPage />;
+      }
+      const refParam = search?.get('ref') || `PAYAT-${Date.now().toString(36).toUpperCase()}`;
+      const amountCents = Number(search?.get('amount') || 0);
+      const totalRands = Number.isFinite(amountCents) && amountCents > 0 ? amountCents / 100 : 0;
+      const ticketIdParam = search?.get('ticketId') || '';
+      return (
+        <PayAtWebViewModal
+          isOpen={true}
+          orderDocId={ticketIdParam || refParam}
+          orderNumber={refParam}
+          totalRands={totalRands}
+          paymentUrl={typeof window !== 'undefined' ? window.location.href : ''}
+          onClose={() => navigateTo('/events')}
+        />
+      );
+    }
 
     // 5. Block non-admins (including unauthenticated / normal users) from Admin URLs / deep links
     const isAdminSettingsDeepLink =
@@ -252,7 +311,18 @@ const AppContent: React.FC = () => {
       currentRoute === '/icon-settings' ||
       currentRoute === '/change-icon' ||
       currentRoute === '/api-settings' ||
+      currentRoute === '/payat-settings' ||
+      currentRoute === '/admin/payat-settings' ||
       currentRoute === '/admin-settings';
+
+    const canAccessAdminSnapScan = Boolean(isAdmin);
+
+    if (
+      (currentRoute === '/admin/snapscan-settings' || currentRoute === '/admin-settings') &&
+      canAccessAdminSnapScan
+    ) {
+      return <AdminSnapScanSettingsPage />;
+    }
 
     if (isAdminSettingsDeepLink && !isAdmin) {
       return (
@@ -318,6 +388,18 @@ const AppContent: React.FC = () => {
     ) {
       return isAdmin ? (
         <AdminSnapScanSettingsPage />
+      ) : (
+        <div className="p-8 text-center text-red-500 font-bold max-w-md mx-auto my-12 bg-red-500/10 border border-red-500/30 rounded-2xl">
+          Admin only
+        </div>
+      );
+    }
+    if (
+      currentRoute === '/admin/payat-settings' ||
+      currentRoute === '/payat-settings'
+    ) {
+      return isAdmin ? (
+        <AdminPayAtSettingsPage />
       ) : (
         <div className="p-8 text-center text-red-500 font-bold max-w-md mx-auto my-12 bg-red-500/10 border border-red-500/30 rounded-2xl">
           Admin only

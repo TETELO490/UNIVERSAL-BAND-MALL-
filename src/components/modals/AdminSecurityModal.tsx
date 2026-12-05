@@ -1,8 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
-import { db, auth } from '../../firebase';
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { sendSignInLinkToEmail } from 'firebase/auth';
+import { db, auth, doc, getDoc, setDoc, serverTimestamp, sendSignInLinkToEmail } from '../../supabase';
 import { sha256 } from '../../utils/cryptoHelper';
 import {
   enrollFingerprintBiometrics,
@@ -222,12 +220,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
           }
           return {
             accountEmail: (data.accountEmail || data.recoveryEmail || resolvedAdminEmail).trim().toLowerCase(),
-            pin: data.pin || '',
+            pin: '',
             pinHash: data.pinHash || '',
             passwordHash: data.passwordHash || '',
-            luckyNumber: data.luckyNumber || '',
+            luckyNumber: '',
             luckyNumberHash: data.luckyNumberHash || '',
-            pattern: Array.isArray(data.pattern) ? data.pattern.map(Number) : [],
+            pattern: [],
             patternHash: data.patternHash || '',
             fingerprintCredentialId: credList[0] || data.fingerprintCredentialId || '',
             fingerprintCredentialIds: credList,
@@ -545,7 +543,9 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       const updatedVault: AdminLocksVault = {
         ...vault,
         accountEmail: adminEmail,
-        pattern: newPattern,
+        pin: '',
+        luckyNumber: '',
+        pattern: [],
         patternHash: newPatternHash,
         updatedAt: new Date().toISOString(),
       };
@@ -770,12 +770,12 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
 
       const newVault: AdminLocksVault = {
         accountEmail: adminEmail,
-        pin: setupPin.trim(),
+        pin: '',
         pinHash: pHash,
         passwordHash: passHash,
-        luckyNumber: setupLuckyNumber.trim(),
+        luckyNumber: '',
         luckyNumberHash: lHash,
-        pattern: [...setupPattern],
+        pattern: [],
         patternHash: patHash,
         fingerprintCredentialId: setupFingerprintCredId,
         fingerprintCredentialIds: [setupFingerprintCredId],

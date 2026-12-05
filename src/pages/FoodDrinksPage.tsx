@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
-import { db } from '../firebase';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { db, collection, onSnapshot } from '../supabase';
 import { ReservationDoc, MallOrder, CartItem } from '../types';
 import { doesUserOwnReservation, doesUserOwnMallOrder } from '../utils/legacyCleanup';
 import {

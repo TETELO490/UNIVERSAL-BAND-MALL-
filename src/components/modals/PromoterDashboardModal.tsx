@@ -36,8 +36,7 @@ import { isEventExpired } from '../../utils/dateHelper';
 import { isTicketPaid } from '../../utils/ticketStatus';
 import { getTicketQuantity } from '../../utils/eventTicketLimit';
 import { AddMenuItemModal } from './AddMenuItemModal';
-import { deleteDoc, doc, collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { deleteDoc, doc, collection, onSnapshot, db } from '../../supabase';
 import {
   getUserOwnedStoreIds,
   getUserOwnedEventIds,

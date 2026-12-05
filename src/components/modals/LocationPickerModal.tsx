@@ -3,8 +3,7 @@ import L from 'leaflet';
 import { X, MapPin, Check, Navigation, Compass } from 'lucide-react';
 import { formatGeolocationError, isBannedLocation } from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
-import { doc, setDoc } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { doc, setDoc, db } from '../../supabase';
 
 interface LocationPickerModalProps {
   isOpen: boolean;

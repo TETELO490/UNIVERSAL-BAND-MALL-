@@ -5,8 +5,8 @@ import {
   setDoc,
   updateDoc,
   serverTimestamp,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+  db,
+} from '../supabase';
 import { Ticket, SpendingTransaction } from '../types';
 
 /**

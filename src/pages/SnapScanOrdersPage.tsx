@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { collection, onSnapshot, db } from '../supabase';
 import { ArrowLeft, CheckCircle2, Clock, CheckSquare, Square, Receipt } from 'lucide-react';
-import { db } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { SnapScanOrderRecord, toggleSnapScanOrderPaid } from '../utils/snapscanHelper';
 

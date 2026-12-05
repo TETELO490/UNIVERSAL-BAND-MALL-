@@ -1,7 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 import { sha256, isAuthorizedAdminEmail } from './cryptoHelper';
-import { db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { db, doc, setDoc } from '../supabase';
 import {
   checkNativeBiometricAvailability,
   authenticateNativeBiometric,

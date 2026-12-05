@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { db } from '../firebase';
 import {
+  db,
   doc,
   collection,
   runTransaction,
@@ -8,7 +8,7 @@ import {
   serverTimestamp,
   getDoc,
   setDoc,
-} from 'firebase/firestore';
+} from '../supabase';
 import { MenuItemDoc } from '../types';
 import { useApp } from '../context/AppContext';
 import { Check, Calendar, AlertCircle } from 'lucide-react';

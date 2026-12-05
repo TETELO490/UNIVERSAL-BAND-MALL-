@@ -57,7 +57,7 @@ export const BottomNav: React.FC = () => {
       navigateTo('/tickets');
     } else {
       setPendingCheckoutTarget({ type: 'ticket' });
-      navigateTo('/register');
+      navigateTo('/login');
     }
   };
 
@@ -66,13 +66,13 @@ export const BottomNav: React.FC = () => {
       navigateTo('/food-drinks');
     } else {
       setPendingCheckoutTarget({ type: 'cart' });
-      navigateTo('/register');
+      navigateTo('/login');
     }
   };
 
   const handleProfileClick = () => {
     if (!isLoggedIn) {
-      navigateTo('/register');
+      navigateTo('/login');
       return;
     }
     navigateTo('/profile');

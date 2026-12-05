@@ -4,8 +4,8 @@ import {
   query,
   where,
   onSnapshot,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+  db,
+} from '../supabase';
 import { useApp } from '../context/AppContext';
 import { SpendingTransaction } from '../types';
 import { isTicketPaid } from '../utils/ticketStatus';

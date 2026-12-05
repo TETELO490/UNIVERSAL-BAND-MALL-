@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { confirmPasswordReset } from 'firebase/auth';
-import { auth } from '../../firebase';
+import { confirmPasswordReset, auth } from '../../supabase';
 import {
   X,
   Lock,

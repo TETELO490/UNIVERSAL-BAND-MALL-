@@ -20,10 +20,17 @@ import {
   EyeOff,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
-import { createUserWithEmailAndPassword, signInWithEmailAndPassword, signOut, updateProfile } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  signInWithEmailAndPassword,
+  signOut,
+  updateProfile,
+  auth,
+  db,
+  doc,
+  setDoc,
+} from '../supabase';
 import { sendFirebaseVerificationLink } from '../utils/emailVerificationService';
-import { auth, db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
 
 export type UserRoleChoice = 'Customer' | 'Event Organiser' | 'Seller' | 'Driver' | 'Shop Worker';
 

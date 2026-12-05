@@ -1,25 +1,134 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isPrimaryAdmin() {
-      return request.auth != null &&
-        request.auth.token.email == 'tetelophokwane98@gmail.com';
-    }
-
-    // Strictly Admin-only private configuration (SnapScan API Key, Webhook Auth Key, Admin PIN hash)
-    match /admin_config/{docId} {
-      allow read, write: if isPrimaryAdmin();
-    }
-
-    // Public SnapCode mirror (ONLY Online Merchant ID / SnapCode, never private API keys)
-    match /app_settings/snapscan_public {
-      allow read: if true;
-      allow write: if isPrimaryAdmin();
-    }
-
-    // Existing app collections
+    // Global fail-closed default deny catch-all
     match /{document=**} {
-      allow read, write: if true;
+      allow read, write: if false;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_.@\\-]+$');
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPrimaryAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email in [
+          'tetelophokwane98@gmail.com',
+          'admin@universalband.co.za',
+          'admin@ub.co.za'
+        ];
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    // Strictly Admin-only private configuration & 5-lock vault hashes
+    match /admin_config/{docId} {
+      allow read, write: if isValidId(docId) && isPrimaryAdmin();
+    }
+
+    match /adminSecurity/{securityId} {
+      allow read, write: if isValidId(securityId) && isPrimaryAdmin();
+    }
+
+    match /settings/{settingId} {
+      allow read: if isValidId(settingId) && (settingId == 'payat_public' || settingId == 'snapscan_public' || isPrimaryAdmin());
+      allow write: if isValidId(settingId) && isPrimaryAdmin();
+    }
+
+    // Public payment configuration mirrors (never private secrets)
+    match /app_settings/{settingId} {
+      allow read: if isValidId(settingId) && settingId in ['snapscan_public', 'payat_public'];
+      allow write: if isValidId(settingId) && isPrimaryAdmin();
+    }
+
+    // Public catalogs (readable publicly, writable only by verified store owners / admins)
+    match /stores/{storeId} {
+      allow read: if true;
+      allow create: if isValidId(storeId) && isVerifiedUser() &&
+        (isPrimaryAdmin() || request.resource.data.ownerId == request.auth.uid);
+      allow update, delete: if isValidId(storeId) && isVerifiedUser() &&
+        (isPrimaryAdmin() || resource.data.ownerId == request.auth.uid);
+    }
+
+    match /events/{eventId} {
+      allow read: if true;
+      allow create: if isValidId(eventId) && isVerifiedUser() &&
+        (isPrimaryAdmin() || request.resource.data.creatorId == request.auth.uid);
+      allow update, delete: if isValidId(eventId) && isVerifiedUser() &&
+        (isPrimaryAdmin() || resource.data.creatorId == request.auth.uid);
+    }
+
+    match /menu_food/{itemId} {
+      allow read: if true;
+      allow write: if isValidId(itemId) && isVerifiedUser() && isPrimaryAdmin();
+    }
+
+    match /menu_alcohol/{itemId} {
+      allow read: if true;
+      allow write: if isValidId(itemId) && isVerifiedUser() && isPrimaryAdmin();
+    }
+
+    match /menu_softdrinks/{itemId} {
+      allow read: if true;
+      allow write: if isValidId(itemId) && isVerifiedUser() && isPrimaryAdmin();
+    }
+
+    match /promoters/{promoterId} {
+      allow read: if isValidId(promoterId) && (isPrimaryAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid));
+      allow write: if isValidId(promoterId) && isPrimaryAdmin();
+    }
+
+    // PII-protected user profiles (prevent self-assigned Admin/Staff role or balance tampering)
+    match /users/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isPrimaryAdmin());
+      allow list: if isPrimaryAdmin() || (isSignedIn() && resource.data.id == request.auth.uid);
+      allow create: if isValidId(userId) && isOwner(userId) &&
+        request.resource.data.id == request.auth.uid &&
+        request.resource.data.role == 'Customer' &&
+        (!('walletBalance' in request.resource.data) || request.resource.data.walletBalance == 0);
+      allow update: if isValidId(userId) && (
+        isPrimaryAdmin() ||
+        (isOwner(userId) &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny(['role', 'isAdmin', 'walletBalance', 'isApproved']))
+      );
+      allow delete: if isValidId(userId) && isPrimaryAdmin();
+    }
+
+    // User wallets: readable by owner or admin, writable only by admin/server flows
+    match /wallets/{walletId} {
+      allow get: if isValidId(walletId) && (isOwner(walletId) || isPrimaryAdmin());
+      allow list: if isPrimaryAdmin();
+      allow create: if isValidId(walletId) && isOwner(walletId) && request.resource.data.balance == 0;
+      allow update, delete: if isValidId(walletId) && isPrimaryAdmin();
+    }
+
+    // Purchased tickets: scoped strictly to buyer or event admin
+    match /tickets/{ticketId} {
+      allow get: if isValidId(ticketId) && (isPrimaryAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid));
+      allow list: if isPrimaryAdmin() || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isValidId(ticketId) && isSignedIn() &&
+        request.resource.data.userId == request.auth.uid &&
+        request.resource.data.paymentStatus != 'PAID' &&
+        request.resource.data.paymentStatus != 'VERIFIED';
+      allow update, delete: if isValidId(ticketId) && isPrimaryAdmin();
+    }
+
+    // Customer GPS delivery coordinates: restricted to owner or admin
+    match /customer_locations/{locationId} {
+      allow get: if isValidId(locationId) && (isOwner(locationId) || isPrimaryAdmin());
+      allow list: if isPrimaryAdmin();
+      allow create, update: if isValidId(locationId) && isOwner(locationId);
+      allow delete: if isValidId(locationId) && (isOwner(locationId) || isPrimaryAdmin());
     }
   }
 }

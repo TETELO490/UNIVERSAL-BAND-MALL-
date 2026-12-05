@@ -2,34 +2,28 @@ import React, { useState, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { formatEventDate, isEventExpired } from '../../utils/dateHelper';
 import { getEventTicketStats } from '../../utils/eventTicketLimit';
-import { getEventPayshapReference, isTopUpPayshapReference } from '../../utils/ticketStatus';
+import {
+  doc,
+  getDoc,
+  updateDoc,
+  db,
+  isFirestoreQuotaError,
+  isFirestoreQuotaExceeded,
+  markFirestoreQuotaExceeded,
+} from '../../supabase';
 import {
   X,
   CreditCard,
   ShieldCheck,
   User,
   Phone,
-  Plus,
-  Minus,
-  AlertCircle,
-  Ticket as TicketIcon,
-  Copy,
-  Check,
-  Smartphone,
-  Banknote,
-  CheckCircle2,
   Contact,
-  Pencil,
-  RotateCcw,
+  Upload,
+  Banknote,
+  Globe,
 } from 'lucide-react';
 import { pickRealContact } from '../../utils/nativePermissions';
-import {
-  buildSnapScanUrl,
-  getPublicSnapCode,
-  openSnapScanLink,
-  recordSnapScanOrder,
-  recordSnapScanRetryAttempt,
-} from '../../utils/snapscanHelper';
+import { PayAtWebViewModal } from './PayAtWebViewModal';
 
 export const BuyTicketModal: React.FC = () => {
   const {
@@ -40,31 +34,37 @@ export const BuyTicketModal: React.FC = () => {
     currentUser,
     buyTicket,
     buyTicketWithPayShap,
-    tymebankPayshapNumber,
-    supportedBanks,
+    updateTicketPaymentStatus,
     setSelectedTicket,
     setActiveModal,
   } = useApp();
 
-  const [paymentMode, setPaymentMode] = useState<'payshap' | 'snapscan' | 'wallet'>('payshap');
-  const [selectedBank, setSelectedBank] = useState<string>('');
-  const [snapScanResult, setSnapScanResult] = useState<{
+  const [paymentMode, setPaymentMode] = useState<'payat' | 'capitec' | 'wallet'>('payat');
+  const [payAtResult, setPayAtResult] = useState<{
     orderDocId: string;
+    ticketId?: string;
+    ticketObj?: any;
     orderNumber: string;
     totalRands: number;
-    pressedPayLabel: string;
-    attempts: string[];
-    snapUrl: string;
+    paymentUrl: string;
+    paymentKey?: string;
+    sessionId?: string;
+    accountNumber?: string;
+    expiresAt?: string;
+    mode?: 'sandbox' | 'live';
+    eventTitle: string;
+    ticketTier: string;
+    attendeeName: string;
   } | null>(null);
+
   const [fullName, setFullName] = useState<string>(currentUser.fullName || currentUser.name || '');
   const [phone, setPhone] = useState<string>(currentUser.phone || '');
+  const [payerName, setPayerName] = useState<string>(currentUser.fullName || currentUser.name || '');
+  const [proofImage, setProofImage] = useState<string>('');
   const [quantity, setQuantity] = useState<number>(1);
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
-  const [copiedRef, setCopiedRef] = useState<boolean>(false);
-  const [copiedPhone, setCopiedPhone] = useState<boolean>(false);
-  const [isManualRefEditing, setIsManualRefEditing] = useState<boolean>(false);
-  const [manualPayshapRef, setManualPayshapRef] = useState<string>('');
+  const [copiedCapitec, setCopiedCapitec] = useState<boolean>(false);
 
   const liveEvent = useMemo(() => {
     if (!selectedBuyingEvent) return null;
@@ -96,21 +96,11 @@ export const BuyTicketModal: React.FC = () => {
     }
   }, [ticketStats.hasLimit, ticketStats.remaining, quantity]);
 
-  useEffect(() => {
-    if (liveEvent?.title) {
-      setIsManualRefEditing(false);
-      setManualPayshapRef(getEventPayshapReference(liveEvent.title));
-    }
-  }, [liveEvent?.id, liveEvent?.title]);
-
   if (!liveEvent) return null;
 
   const isExpired = isEventExpired(liveEvent);
   const isClosed = liveEvent.status === 'Closed';
   const isSoldOut = ticketStats.isSoldOut;
-  const maxSelectableQty = ticketStats.hasLimit
-    ? Math.min(10, Math.max(1, ticketStats.remaining ?? 0))
-    : 10;
 
   const selectedTierObj = availableTiers.find((t) => t.id === selectedTierId) || availableTiers[0] || {
     id: 'general',
@@ -125,26 +115,6 @@ export const BuyTicketModal: React.FC = () => {
   const totalCost = numericUnitPrice * quantity;
   const balanceAfter = currentUser.walletBalance - totalCost;
   const purchaseBlocked = isExpired || isClosed || isSoldOut;
-
-  // PayShap Reference Auto-Generation: "Universal Band - [Name of that Event]"
-  const resolvedEventCode = (liveEvent.eventCode || liveEvent.title.replace(/\s+/g, '').slice(0, 6)).toUpperCase();
-  const autoPayshapReference = getEventPayshapReference(liveEvent.title);
-  const activePayshapReference =
-    isManualRefEditing && manualPayshapRef.trim()
-      ? manualPayshapRef.trim()
-      : autoPayshapReference;
-
-  const copyPayshapRef = () => {
-    navigator.clipboard?.writeText(activePayshapReference);
-    setCopiedRef(true);
-    setTimeout(() => setCopiedRef(false), 2500);
-  };
-
-  const copyPayshapNumber = () => {
-    navigator.clipboard?.writeText(tymebankPayshapNumber);
-    setCopiedPhone(true);
-    setTimeout(() => setCopiedPhone(false), 2500);
-  };
 
   const handlePickFromContacts = async () => {
     const contact = await pickRealContact();
@@ -180,6 +150,10 @@ export const BuyTicketModal: React.FC = () => {
       setError('Please enter attendee full name.');
       return;
     }
+    if (paymentMode === 'capitec' && !payerName.trim()) {
+      setError('Please enter the name of the person paying (Payer Name).');
+      return;
+    }
     const cleanPhone = phone.replace(/\s+/g, '');
     if (!cleanPhone || cleanPhone.length < 9) {
       setError('Please provide a valid attendee mobile phone number (min 9-10 digits).');
@@ -189,78 +163,229 @@ export const BuyTicketModal: React.FC = () => {
     setLoading(true);
     setError(null);
 
-    if (paymentMode === 'payshap') {
-      if (isTopUpPayshapReference(activePayshapReference)) {
+    if (paymentMode === 'payat') {
+      if (totalCost < 5) {
+        setError(
+          `Pay@ Gateway requires a minimum payment of R5.00 (500 cents). Your total is R${totalCost.toFixed(
+            2
+          )}. Increase ticket quantity to 5+ or use Capitec / Wallet.`
+        );
         setLoading(false);
-        setError(`Event payment reference cannot be the Top Up reference. Use "${autoPayshapReference}".`);
         return;
       }
-      if (!selectedBank.trim()) {
+
+      const orderNumber = `UB-${Date.now().toString(36).toUpperCase()}`;
+      try {
+        const originBase =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https:\/\/.+/i.test(window.location.origin)
+            ? window.location.origin
+            : '';
+
+        const settingsSnap = !isFirestoreQuotaExceeded()
+          ? await Promise.race([
+              getDoc(doc(db, 'app_settings', 'payat_public')),
+              new Promise<null>((resolve) => setTimeout(() => resolve(null), 2500)),
+            ]).catch((e) => {
+              if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
+              return null;
+            })
+          : null;
+
+        let savedMerchantId = '';
+        let savedTerminalId = 'TERM-001';
+        let savedApiUrl = '';
+        let savedMode: 'sandbox' | 'live' | undefined;
+        if (settingsSnap && typeof (settingsSnap as any).exists === 'function' && (settingsSnap as any).exists()) {
+          const sData = (settingsSnap as any).data() || {};
+          const rawMerchantId = String(sData.merchantId || '').trim();
+          savedMerchantId = !rawMerchantId || rawMerchantId === '11700_951424' ? '951424' : rawMerchantId;
+          const rawTerminalId = String(sData.terminalId || 'TERM-001').trim();
+          savedTerminalId =
+            !rawTerminalId ||
+            rawTerminalId === savedMerchantId ||
+            rawTerminalId === '11700_951424' ||
+            rawTerminalId === '951424'
+              ? 'TERM-001'
+              : rawTerminalId;
+          if (sData.mode === 'sandbox' || sData.mode === 'live') {
+            savedMode = sData.mode;
+          }
+          const candidateUrl = String(sData.apiUrl || '').trim();
+          if (
+            candidateUrl &&
+            /^https?:\/\//i.test(candidateUrl) &&
+            !candidateUrl.toLowerCase().includes('payat.io/qr') &&
+            !candidateUrl.toLowerCase().includes('go.payat.co.za')
+          ) {
+            savedApiUrl = candidateUrl;
+          }
+        }
+
+        const amountInCents = Math.round(totalCost * 100);
+        const successUrl = originBase
+          ? `${originBase}/checkout/success?ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+        const failureUrl = originBase
+          ? `${originBase}/checkout/failed?ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+
+        const res = await fetch('/api/payat/create-checkout', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amountInRands: totalCost,
+            orderNumber,
+            description: `${liveEvent.title} (${selectedTierObj.name}) x${quantity}`,
+            customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+            customerName: fullName.trim(),
+            customerPhone: phone.trim(),
+            customerEmail: currentUser?.email || undefined,
+            merchantId: savedMerchantId || undefined,
+            terminalId: savedTerminalId,
+            apiUrl: savedApiUrl || undefined,
+            mode: savedMode,
+            successUrl,
+            failureUrl,
+            cancelUrl: failureUrl ? `${failureUrl}&cancelled=1` : undefined,
+          }),
+        });
+
+        const rawBody = await res.text().catch(() => '');
+        let data: any = {};
+        try {
+          data = rawBody ? JSON.parse(rawBody) : {};
+        } catch {
+          data = {};
+        }
+        if (!res.ok || !data?.success || !data?.paymentUrl) {
+          setError(
+            data?.error ||
+              (rawBody && !rawBody.trim().startsWith('<')
+                ? rawBody.slice(0, 180)
+                : `Pay@ checkout server returned HTTP ${res.status || 'network error'}. Please retry in a moment.`)
+          );
+          return;
+        }
+
+        const paymentUrl = String(data.paymentUrl);
+        const paymentKey = String(data.paymentKey || data.sessionId || '');
+        const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
+        const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
+
+        const ticketRes = await buyTicketWithPayShap(liveEvent, {
+          fullName: fullName.trim(),
+          phone: phone.trim(),
+          quantity,
+          ticketTier: selectedTierObj.name,
+          tierPrice: selectedTierObj.formattedPrice,
+          payshapReference: `Pay@ E-Pay (${resolvedRef})`,
+          selectedBank: 'Pay@ Gateway',
+        });
+
+        const ticketId = ticketRes?.ticket?.id || '';
+
+        if (ticketId && (paymentKey || resolvedRef)) {
+          await Promise.race([
+            fetch('/api/payat/attach-ticket', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                paymentKey,
+                reference: resolvedRef,
+                ticketId,
+              }),
+            }).catch(() => {}),
+            new Promise((resolve) => setTimeout(resolve, 1000)),
+          ]);
+        }
+
+        try {
+          localStorage.setItem(
+            'ub_pending_payat_order',
+            JSON.stringify({
+              orderDocId: ticketId || resolvedRef,
+              ticketId,
+              ticketObj: ticketRes?.ticket,
+              orderNumber: resolvedRef,
+              paymentKey,
+              sessionId: paymentKey,
+              accountNumber: data.accountNumber,
+              expiresAt: data.expiresAt,
+              mode: resolvedMode,
+              eventId: liveEvent.id,
+              totalRands: totalCost,
+              eventTitle: liveEvent.title,
+              ticketTier: selectedTierObj.name,
+              attendeeName: fullName.trim(),
+              paymentUrl,
+              timestamp: Date.now(),
+            })
+          );
+        } catch {}
+
+        // Redirect top-level browser directly to Pay@ E-Pay payment link (https://e.payat.io/...)
+        const inIframe = typeof window !== 'undefined' && window.self !== window.top;
+        if (!inIframe && typeof window !== 'undefined') {
+          window.location.assign(paymentUrl);
+          return;
+        }
+
+        setPayAtResult({
+          orderDocId: ticketId || resolvedRef,
+          ticketId,
+          ticketObj: ticketRes?.ticket,
+          orderNumber: resolvedRef,
+          totalRands: totalCost,
+          paymentUrl,
+          paymentKey,
+          sessionId: paymentKey,
+          accountNumber: data.accountNumber,
+          expiresAt: data.expiresAt,
+          mode: resolvedMode,
+          eventTitle: liveEvent.title,
+          ticketTier: selectedTierObj.name,
+          attendeeName: fullName.trim(),
+        });
+      } catch (err: any) {
+        setError(err?.message || 'Failed to initialize Pay@ Gateway checkout.');
+      } finally {
         setLoading(false);
-        setError('Please select which bank or account you will use to approve the payment request.');
-        return;
       }
-      // PayShap Payment Request flow
+    } else if (paymentMode === 'capitec') {
       const res = await buyTicketWithPayShap(liveEvent, {
         fullName: fullName.trim(),
         phone: phone.trim(),
         quantity,
         ticketTier: selectedTierObj.name,
         tierPrice: selectedTierObj.formattedPrice,
-        payshapReference: activePayshapReference,
-        selectedBank: selectedBank.trim(),
+        payshapReference: `Capitec Transfer - Payer: ${payerName.trim()}`,
+        selectedBank: 'Capitec Bank',
       });
 
       setLoading(false);
 
       if (res.success && res.ticket) {
+        if (proofImage && res.ticket.id && !isFirestoreQuotaExceeded()) {
+          try {
+            await updateDoc(doc(db, 'tickets', res.ticket.id), {
+              proofImage,
+              payerName: payerName.trim(),
+              paymentMethod: 'Capitec Direct Transfer',
+            });
+          } catch (e) {
+            if (isFirestoreQuotaError(e)) markFirestoreQuotaExceeded();
+          }
+        }
         setSelectedBuyingEvent(null);
         setSelectedTicket(res.ticket);
         setActiveModal('ticket-detail');
       } else if (res.error) {
         setError(res.error);
       }
-    } else if (paymentMode === 'snapscan') {
-      // SnapScan Payment flow with Order Number + exact Pressed PAY at HH:MM
-      const snapRecord = await recordSnapScanOrder({
-        totalRands: totalCost,
-        storeId: liveEvent.storeId || '',
-        storeName: liveEvent.title,
-        customerName: fullName.trim(),
-        customerPhone: phone.trim(),
-      });
-
-      await buyTicketWithPayShap(liveEvent, {
-        fullName: fullName.trim(),
-        phone: phone.trim(),
-        quantity,
-        ticketTier: selectedTierObj.name,
-        tierPrice: selectedTierObj.formattedPrice,
-        payshapReference: `${snapRecord.orderNumber} (${snapRecord.pressedPayLabel})`,
-        selectedBank: 'SnapScan',
-      });
-
-      const snapCode = await getPublicSnapCode();
-      if (!snapCode) {
-        setLoading(false);
-        setError('SnapScan is not configured yet. Please ask the admin to save the SnapCode in Admin Settings.');
-        return;
-      }
-
-      const snapUrl = buildSnapScanUrl(totalCost, snapRecord.orderNumber, snapCode);
-      openSnapScanLink(snapUrl);
-
-      setLoading(false);
-      setSnapScanResult({
-        orderDocId: snapRecord.id,
-        orderNumber: snapRecord.orderNumber,
-        totalRands: totalCost,
-        pressedPayLabel: snapRecord.pressedPayLabel,
-        attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
-        snapUrl,
-      });
     } else {
-      // Regular wallet flow
+      // Wallet flow
       const res = await buyTicket(liveEvent, {
         fullName: fullName.trim(),
         phone: phone.trim(),
@@ -281,96 +406,45 @@ export const BuyTicketModal: React.FC = () => {
     }
   };
 
-  if (snapScanResult) {
+  if (payAtResult) {
     return (
-      <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-        <div className="w-full max-w-sm bg-[#1A1A1A] rounded-2xl border border-[#FACC15]/40 p-6 shadow-2xl text-center space-y-4">
-          <div className="w-14 h-14 mx-auto rounded-2xl bg-[#FACC15]/15 border border-[#FACC15]/40 text-[#FACC15] flex items-center justify-center">
-            <CheckCircle2 className="w-8 h-8" />
-          </div>
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-center gap-2">
-              <div className="text-3xl font-black tracking-tight text-[#FACC15]">
-                {snapScanResult.orderNumber}
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  navigator.clipboard?.writeText(snapScanResult.orderNumber);
-                  setCopiedRef(true);
-                  setTimeout(() => setCopiedRef(false), 2000);
-                }}
-                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 border border-white/15 text-[10px] font-bold text-white flex items-center gap-1 cursor-pointer"
-                title="Copy Order Number"
-              >
-                {copiedRef ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3 text-[#FACC15]" />}
-                <span>{copiedRef ? 'Copied' : 'Copy'}</span>
-              </button>
-            </div>
-            <h2 className="text-lg font-black text-white">
-              Payment is under review
-            </h2>
-            <p className="text-xs font-bold text-gray-300">
-              Total: <strong className="text-white">R{snapScanResult.totalRands.toFixed(2)}</strong> •{' '}
-              <span className="text-amber-300">{snapScanResult.pressedPayLabel}</span>
-            </p>
-            {snapScanResult.attempts.length > 0 && (
-              <div className="pt-1 flex flex-wrap items-center justify-center gap-1.5">
-                {snapScanResult.attempts.map((t, i) => (
-                  <span
-                    key={`ticket-att-${i}`}
-                    className="text-[10px] font-mono font-bold text-[#FACC15] bg-[#FACC15]/10 border border-[#FACC15]/30 px-2 py-0.5 rounded-lg"
-                  >
-                    Attempt #{i + 1} · {t}
-                  </span>
-                ))}
-              </div>
-            )}
-          </div>
-          <div className="space-y-2 pt-1">
-            <button
-              type="button"
-              onClick={async () => {
-                const hhmm = await recordSnapScanRetryAttempt(snapScanResult.orderDocId);
-                setSnapScanResult((prev) =>
-                  prev
-                    ? {
-                        ...prev,
-                        pressedPayLabel: `Pressed PAY at ${hhmm}`,
-                        attempts: [...prev.attempts, hhmm],
-                      }
-                    : prev
-                );
-                openSnapScanLink(snapScanResult.snapUrl);
-              }}
-              className="w-full min-h-[46px] bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
-            >
-              <span>PAY AGAIN / Retry Payment • R{snapScanResult.totalRands.toFixed(2)}</span>
-            </button>
-            <p className="text-[11px] text-gray-300 leading-snug px-1">
-              You do NOT need to install SnapScan. You can pay with Card on the next page.
-            </p>
-            <a
-              href={snapScanResult.snapUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full min-h-[42px] bg-white/5 hover:bg-white/10 border border-[#FACC15]/40 text-[#FACC15] font-bold text-xs rounded-xl flex items-center justify-center gap-2 transition"
-            >
-              <span>Open Payment Page Again</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => {
-                setSnapScanResult(null);
-                setSelectedBuyingEvent(null);
-              }}
-              className="w-full min-h-[44px] bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-xl transition cursor-pointer"
-            >
-              Done
-            </button>
-          </div>
-        </div>
-      </div>
+      <PayAtWebViewModal
+        isOpen={true}
+        orderDocId={payAtResult.orderDocId}
+        orderNumber={payAtResult.orderNumber}
+        totalRands={payAtResult.totalRands}
+        paymentUrl={payAtResult.paymentUrl}
+        paymentKey={payAtResult.paymentKey}
+        sessionId={payAtResult.sessionId}
+        accountNumber={payAtResult.accountNumber}
+        expiresAt={payAtResult.expiresAt}
+        mode={payAtResult.mode}
+        eventTitle={payAtResult.eventTitle}
+        ticketTier={payAtResult.ticketTier}
+        attendeeName={payAtResult.attendeeName}
+        onPaymentSuccess={() => {
+          if (payAtResult.ticketId) {
+            void updateTicketPaymentStatus(
+              payAtResult.ticketId,
+              'PAID',
+              `Pay@ Live Gateway Verified (${payAtResult.orderNumber})`
+            );
+          }
+        }}
+        onViewTicket={() => {
+          const tObj = payAtResult.ticketObj || tickets.find((t) => t.id === payAtResult.ticketId);
+          setPayAtResult(null);
+          setSelectedBuyingEvent(null);
+          if (tObj) {
+            setSelectedTicket(tObj);
+            setActiveModal('ticket-detail');
+          }
+        }}
+        onClose={() => {
+          setPayAtResult(null);
+          setSelectedBuyingEvent(null);
+        }}
+      />
     );
   }
 
@@ -394,7 +468,7 @@ export const BuyTicketModal: React.FC = () => {
             <h2 className="text-base font-bold text-white tracking-tight">
               Buy Event Ticket
             </h2>
-            <p className="text-[11px] text-gray-400">PayShap Instant Transfer &amp; Pass</p>
+            <p className="text-[11px] text-gray-400">Pay@ Gateway, Capitec &amp; Pass</p>
           </div>
         </div>
 
@@ -405,11 +479,11 @@ export const BuyTicketModal: React.FC = () => {
               {liveEvent.title}
             </span>
             <span className="text-[9px] font-mono text-gray-400 bg-white/5 px-1.5 py-0.5 rounded">
-              Code: {resolvedEventCode}
+              {formatEventDate(liveEvent.date)}
             </span>
           </div>
           <p className="text-xs text-gray-400 mt-0.5">
-            {formatEventDate(liveEvent.date)} • {liveEvent.location}
+            {liveEvent.location} • <strong className="text-white">{selectedTierObj.formattedPrice}</strong>
           </p>
 
           {/* Ticket Tier Selector */}
@@ -453,38 +527,38 @@ export const BuyTicketModal: React.FC = () => {
           </div>
         </div>
 
-        {/* Payment Method Selector: PayShap vs SnapScan vs Wallet */}
-        <div className="grid grid-cols-3 gap-1 p-1 bg-black/60 rounded-xl border border-white/10 mb-3 text-[11px]">
+        {/* Payment Method Selector (Pay@ Gateway, Capitec Transfer, Wallet) */}
+        <div className="grid grid-cols-3 gap-1 p-1 bg-black/60 rounded-xl border border-white/10 text-[10px] mb-3">
           <button
             type="button"
-            onClick={() => setPaymentMode('payshap')}
+            onClick={() => setPaymentMode('payat')}
             className={`py-2 px-1.5 rounded-lg font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
-              paymentMode === 'payshap'
-                ? 'bg-[#FACC15] text-black font-black shadow-sm'
+              paymentMode === 'payat'
+                ? 'bg-[#FACC15] text-black font-black'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">PayShap</span>
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">Pay@ Gateway</span>
           </button>
           <button
             type="button"
-            onClick={() => setPaymentMode('snapscan')}
+            onClick={() => setPaymentMode('capitec')}
             className={`py-2 px-1.5 rounded-lg font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
-              paymentMode === 'snapscan'
-                ? 'bg-[#FACC15] text-black font-black shadow-sm'
+              paymentMode === 'capitec'
+                ? 'bg-white/20 text-white font-black'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
-            <CreditCard className="w-3.5 h-3.5 shrink-0" />
-            <span className="truncate">SnapScan</span>
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-[#FACC15]" />
+            <span className="truncate">Capitec</span>
           </button>
           <button
             type="button"
             onClick={() => setPaymentMode('wallet')}
             className={`py-2 px-1.5 rounded-lg font-bold flex items-center justify-center gap-1 transition cursor-pointer ${
               paymentMode === 'wallet'
-                ? 'bg-[#FACC15] text-black font-black shadow-sm'
+                ? 'bg-white/20 text-white font-black'
                 : 'text-gray-400 hover:text-white'
             }`}
           >
@@ -493,75 +567,54 @@ export const BuyTicketModal: React.FC = () => {
           </button>
         </div>
 
-        {/* SNAPSCAN PAYMENT BOX (When SnapScan is selected) */}
-        {paymentMode === 'snapscan' && (
-          <div className="bg-[#121212] border border-[#FACC15]/40 rounded-xl p-3 mb-4 space-y-2">
+        {/* PAY@ GATEWAY INFO BOX */}
+        {paymentMode === 'payat' && (
+          <div className="bg-[#121212] border border-[#FACC15]/40 rounded-xl p-3 mb-3 space-y-1.5 text-xs">
             <div className="flex items-center justify-between text-xs">
-              <span className="text-[#FACC15] font-black uppercase text-[10px]">Pay with SnapScan</span>
+              <span className="text-[#FACC15] font-black uppercase text-[10px]">Pay@ Gateway Checkout</span>
               <span className="text-sm font-black text-white font-mono">R{totalCost.toFixed(2)}</span>
             </div>
-            <p className="text-[10px] text-gray-300 leading-snug">
-              Tapping <strong className="text-[#FACC15]">Pay with SnapScan</strong> opens SnapScan with the locked amount of <strong className="text-white">R{totalCost.toFixed(2)}</strong> and records your Order Number &amp; exact time.
+            <p className="text-[11px] text-gray-300 leading-snug">
+              Tapping <strong className="text-[#FACC15]">Pay with Pay@ Gateway</strong> creates a secure checkout session and redirects you to Pay@ Gateway to pay <strong className="text-white">R{totalCost.toFixed(2)}</strong> using <strong className="text-white">Card, EFT, or QR</strong>.
             </p>
+            {totalCost < 5 && (
+              <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 font-semibold">
+                Pay@ Gateway minimum payment is R5.00 (500 cents). Increase quantity to 5+ or use Capitec / Wallet for R{totalCost.toFixed(2)}.
+              </p>
+            )}
           </div>
         )}
 
-        {/* PAYSHAP PAYMENT REQUEST BOX (When PayShap is selected) */}
-        {paymentMode === 'payshap' && (
-          <div className="bg-[#121212] border border-[#FACC15]/40 rounded-xl p-3 mb-4 space-y-2.5">
-            <div className="flex items-center justify-between text-xs">
-              <span className="text-[#FACC15] font-black uppercase text-[10px]">PayShap Payment Request</span>
-              <span className="text-[10px] text-emerald-400 font-bold flex items-center gap-1">
-                <CheckCircle2 className="w-3 h-3" /> Approve in Your Bank App
-              </span>
+        {/* CAPITEC PAYMENT MESSAGE & INSTRUCTIONS */}
+        {paymentMode === 'capitec' && (
+          <div className="bg-[#18181B] border border-[#FACC15]/40 rounded-xl p-3.5 mb-3 space-y-2 text-xs">
+            <div className="text-[11px] font-black text-[#FACC15] uppercase tracking-wider">
+              Capitec Direct Transfer
             </div>
-
-            {/* Customer Bank / Account Selector */}
-            <div className="bg-black/60 p-2.5 rounded-lg border border-[#FACC15]/30 space-y-1.5">
-              <label
-                htmlFor="buy-ticket-bank-select"
-                className="text-[10px] text-gray-300 font-bold block"
-              >
-                Choose Your Bank / Account to Approve Payment
-              </label>
-              <select
-                id="buy-ticket-bank-select"
-                value={selectedBank}
-                onChange={(e) => {
-                  setSelectedBank(e.target.value);
-                  if (error) setError(null);
+            <p className="text-gray-200 leading-snug font-medium text-[11px]">
+              We are still fixing our payment system. If you want to buy the ticket now, send money to this Capitec number:{' '}
+              <strong className="text-[#FACC15] font-mono text-sm block mt-1 tracking-wider">0763046653</strong>
+            </p>
+            <div className="pt-1 flex items-center justify-between text-[11px] text-gray-300 border-t border-white/10">
+              <span>Amount Due: <strong className="text-white font-mono">R{totalCost.toFixed(2)}</strong></span>
+              <button
+                type="button"
+                onClick={() => {
+                  navigator.clipboard?.writeText('0763046653');
+                  setCopiedCapitec(true);
+                  setTimeout(() => setCopiedCapitec(false), 2000);
                 }}
-                className={`w-full min-h-[40px] bg-[#121212] border rounded-lg px-2.5 py-2 text-xs font-bold focus:outline-none cursor-pointer ${
-                  selectedBank
-                    ? 'border-emerald-500/60 text-white focus:border-[#FACC15]'
-                    : 'border-amber-500/60 text-amber-200 focus:border-[#FACC15]'
-                }`}
+                className="bg-white/10 hover:bg-white/20 text-[#FACC15] font-bold px-2.5 py-1 rounded-lg text-[10px] cursor-pointer"
               >
-                <option value="" disabled>
-                  -- Choose your bank / account --
-                </option>
-                {supportedBanks.map((bank) => (
-                  <option key={bank} value={bank}>
-                    {bank}
-                  </option>
-                ))}
-              </select>
-              {!selectedBank && (
-                <p className="text-[10px] text-amber-300 font-semibold">
-                  You must choose your bank above before you can buy a ticket.
-                </p>
-              )}
+                {copiedCapitec ? 'Copied ✓' : 'Copy Number'}
+              </button>
             </div>
-
-            <p className="text-[10px] text-gray-300 leading-snug">
-              Tapping Buy Ticket creates your pass as <strong className="text-amber-300">WAITING FOR PAYMENT</strong>. Wait for a payment request from us, then open your <strong className="text-[#FACC15]">{selectedBank || 'banking'}</strong> app and approve it. Once approved, your ticket is marked <strong className="text-emerald-400">PAID ✅</strong>.
-            </p>
           </div>
         )}
 
-        {/* Wallet Balance Preview (When Wallet is selected) */}
+        {/* Wallet Balance Preview */}
         {paymentMode === 'wallet' && (
-          <div className="bg-black/50 rounded-xl p-3 border border-white/5 mb-4 text-xs space-y-1.5">
+          <div className="bg-black/50 rounded-xl p-3 border border-white/5 mb-3 text-xs space-y-1.5">
             <div className="flex items-center justify-between text-gray-400">
               <span>Wristband Balance:</span>
               <span className="font-bold text-white">R{currentUser.walletBalance.toFixed(2)}</span>
@@ -585,7 +638,7 @@ export const BuyTicketModal: React.FC = () => {
           </div>
         )}
 
-        {/* Form: Full Name + Phone Number */}
+        {/* Form: Attendee Name + Phone + Payer Name + Picture Upload (if capitec) */}
         <form onSubmit={handlePurchase} className="space-y-3 text-xs">
           <div>
             <label className="block text-gray-300 font-semibold mb-1 flex items-center gap-1.5">
@@ -630,17 +683,69 @@ export const BuyTicketModal: React.FC = () => {
             />
           </div>
 
+          {paymentMode === 'capitec' && (
+            <>
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1 flex items-center gap-1.5">
+                  <User className="w-3.5 h-3.5 text-[#FACC15]" />
+                  <span>Name of Who Is Paying (Payer Name)</span>
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. Thabo Mokoena (Account Name)"
+                  value={payerName}
+                  onChange={(e) => setPayerName(e.target.value)}
+                  className="w-full bg-[#121212] text-white p-2.5 rounded-xl border border-white/10 focus:border-[#FACC15] focus:outline-none"
+                />
+                <p className="text-[10px] text-gray-400 mt-1">So someone can know who is paying.</p>
+              </div>
+
+              <div>
+                <label className="block text-gray-300 font-semibold mb-1 flex items-center gap-1.5">
+                  <Upload className="w-3.5 h-3.5 text-[#FACC15]" />
+                  <span>Upload Picture / Proof of Payment</span>
+                </label>
+                <label className="w-full min-h-[48px] bg-[#121212] hover:bg-[#1c1c1c] border border-dashed border-white/20 rounded-xl px-3 flex items-center justify-center gap-2 text-xs font-bold text-gray-300 cursor-pointer transition">
+                  <Upload className="w-4 h-4 text-[#FACC15] shrink-0" />
+                  <span className="truncate">{proofImage ? 'Picture uploaded ✓' : 'Choose payment screenshot / receipt'}</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          setProofImage(reader.result);
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                  />
+                </label>
+                {proofImage && (
+                  <div className="mt-2 flex items-center gap-2 bg-black/40 p-2 rounded-xl border border-emerald-500/30">
+                    <img src={proofImage} alt="Proof" className="w-10 h-10 object-cover rounded-lg border border-emerald-500/40" />
+                    <span className="text-[10px] text-emerald-400 font-bold">Picture uploaded to show you paid!</span>
+                  </div>
+                )}
+              </div>
+            </>
+          )}
+
           <div className="pt-2">
             <button
               type="submit"
               disabled={
                 loading ||
-                (paymentMode === 'payshap' && !selectedBank.trim()) ||
                 (paymentMode === 'wallet' && balanceAfter < 0) ||
                 purchaseBlocked
               }
               className={`w-full font-extrabold py-3.5 rounded-xl transition flex items-center justify-center gap-2 text-xs ${
-                purchaseBlocked || (paymentMode === 'payshap' && !selectedBank.trim())
+                purchaseBlocked
                   ? 'bg-zinc-800 text-gray-500 border border-zinc-700 cursor-not-allowed opacity-60'
                   : 'bg-[#FACC15] hover:bg-yellow-400 active:scale-95 text-black shadow-lg shadow-yellow-400/20 disabled:opacity-50 cursor-pointer'
               }`}
@@ -648,30 +753,24 @@ export const BuyTicketModal: React.FC = () => {
               <CreditCard className="w-4 h-4 stroke-[2.5]" />
               <span>
                 {loading
-                  ? 'Creating Ticket...'
-                  : paymentMode === 'payshap' && !selectedBank.trim()
-                  ? 'Choose a Bank to Buy Ticket'
-                  : paymentMode === 'snapscan'
-                  ? `Pay with SnapScan • R${totalCost.toFixed(2)}`
-                  : paymentMode === 'payshap'
-                  ? `Buy Ticket • R${totalCost.toFixed(2)}`
+                  ? 'Initializing Pay@...'
+                  : paymentMode === 'payat'
+                  ? `Pay R${totalCost.toFixed(2)} with Pay@ Gateway`
+                  : paymentMode === 'capitec'
+                  ? `Submit Capitec Proof & Get Ticket • R${totalCost.toFixed(2)}`
                   : `Confirm & Pay R${totalCost.toFixed(2)} with Wallet`}
               </span>
             </button>
-            {paymentMode === 'snapscan' && (
-              <p className="text-[11px] text-center text-gray-300 mt-2 leading-snug">
-                You do NOT need to install SnapScan. You can pay with Card on the next page.
-              </p>
-            )}
           </div>
         </form>
 
         <div className="mt-3 text-center flex items-center justify-center gap-1.5 text-[10px] text-gray-400">
           <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-          <span>PayShap payments auto-checked with Admin backup approval</span>
+          <span>Pay@ live gateway &amp; Capitec transfers admin approved</span>
         </div>
       </div>
     </div>
   );
 };
+
 export default BuyTicketModal;

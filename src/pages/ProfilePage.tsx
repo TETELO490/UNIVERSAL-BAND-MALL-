@@ -1,7 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
-import { collection, onSnapshot } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, onSnapshot, db } from '../supabase';
 import { useApp } from '../context/AppContext';
 import { isAuthorizedAdminEmail } from '../utils/cryptoHelper';
 import {
@@ -18,7 +17,6 @@ import {
   LayoutGrid,
   Shield,
   ShieldCheck,
-  Settings,
   LogOut,
   ChevronRight,
   Utensils,
@@ -273,6 +271,13 @@ export const ProfilePage: React.FC = () => {
             action: () => navigateTo('/admin/snapscan-settings'),
           },
           {
+            id: 'admin-payat-settings',
+            title: 'Admin Settings · Pay@ Gateway Keys',
+            icon: KeyRound,
+            iconColor: 'text-[#FACC15]',
+            action: () => navigateTo('/admin/payat-settings'),
+          },
+          {
             id: 'admin-give-ticket',
             title: 'Give Backup Ticket (Any Event / Tier)',
             icon: Shield,
@@ -327,13 +332,6 @@ export const ProfilePage: React.FC = () => {
             icon: Trash2,
             iconColor: 'text-rose-400',
             action: () => navigateTo('/admin/bin'),
-          },
-          {
-            id: 'app-lock-settings',
-            title: 'App Lock & Security PIN',
-            icon: Settings,
-            iconColor: 'text-[#FACC15]',
-            action: () => setActiveModal('app-lock-settings'),
           },
         ]
       : []),

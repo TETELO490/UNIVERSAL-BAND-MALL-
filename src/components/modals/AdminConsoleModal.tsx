@@ -435,6 +435,23 @@ export const AdminConsoleModal: React.FC = () => {
             type="button"
             onClick={() => {
               setActiveModal(null);
+              navigateTo('/admin/snapscan-settings');
+            }}
+            className="p-1.5 rounded-xl bg-sky-500/15 border border-sky-500/40 hover:border-sky-400 text-center transition cursor-pointer flex flex-col items-center justify-center gap-0.5 group"
+            title="Admin Settings - SnapScan API Keys & Webhook"
+          >
+            <div className="w-6 h-6 rounded-lg bg-sky-400 text-black flex items-center justify-center shrink-0">
+              <Edit3 className="w-3.5 h-3.5 stroke-[2.5]" />
+            </div>
+            <span className="text-[9px] font-black text-white group-hover:text-sky-300 block truncate w-full">
+              SnapScan Keys
+            </span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setActiveModal(null);
               navigateTo('/admin/logo-settings');
             }}
             className="p-1.5 rounded-xl bg-[#C9A86A]/15 border border-[#C9A86A]/40 hover:border-[#C9A86A] text-center transition cursor-pointer flex flex-col items-center justify-center gap-0.5 group"

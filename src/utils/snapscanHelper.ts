@@ -1,5 +1,4 @@
-import { arrayUnion, collection, doc, getDoc, getDocs, setDoc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { arrayUnion, collection, doc, getDoc, getDocs, setDoc, updateDoc, db, supabase } from '../supabase';
 
 export interface SnapScanOrderRecord {
   id: string;
@@ -28,13 +27,10 @@ export function setCachedPublicSnapCode(snapCode: string): void {
 }
 
 /**
- * Fetches ONLY the public Online Merchant ID / SnapCode saved by Admin Settings
- * from Firestore (`app_settings/snapscan_public`). Never reads private API keys.
+ * Fetches the live Online Merchant ID / SnapCode saved by Admin Settings
+ * from Firestore (`app_settings/snapscan_public`). Never uses any hardcoded old code.
  */
-export async function getPublicSnapCode(forceRefresh = false): Promise<string> {
-  if (!forceRefresh && cachedPublicSnapCode) {
-    return cachedPublicSnapCode;
-  }
+export async function getPublicSnapCode(): Promise<string> {
   try {
     const snap = await getDoc(doc(db, 'app_settings', 'snapscan_public'));
     if (snap.exists()) {
@@ -47,6 +43,19 @@ export async function getPublicSnapCode(forceRefresh = false): Promise<string> {
   } catch (e) {
     console.warn('Could not load public SnapCode from Firestore:', e);
   }
+
+  // Fallback for admin session if admin_config/snapscan was written directly
+  try {
+    const adminSnap = await getDoc(doc(db, 'admin_config', 'snapscan'));
+    if (adminSnap.exists()) {
+      const code = String(adminSnap.data()?.snapCode || '').trim();
+      if (code) {
+        cachedPublicSnapCode = code;
+        return code;
+      }
+    }
+  } catch {}
+
   return cachedPublicSnapCode || '';
 }
 
@@ -81,14 +90,152 @@ export function buildSnapScanUrl(
   const cleanCode = snapCode.trim();
   const safeRands = Number.isFinite(amountInRands) && amountInRands > 0 ? amountInRands : 0;
   const amountInCents = Math.round(safeRands * 100);
-  return `https://pos.snapscan.io/qr/${encodeURIComponent(cleanCode)}?id=${encodeURIComponent(orderId)}&amount=${amountInCents}&strict=true`;
+  const safeRef = orderId.trim().replace(/[^a-zA-Z0-9_-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '') || 'ORDER';
+  return `https://pos.snapscan.io/qr/${encodeURIComponent(cleanCode)}?origin=snapstore&source=link&strict=true&amount=${amountInCents}&id=${encodeURIComponent(safeRef)}`;
+}
+
+export interface SnapScanPublicConfig {
+  snapCode: string;
+  mode: 'demo' | 'live';
+  qrImageUrl: string;
 }
 
 /**
- * Opens the SnapScan link in the browser / SnapScan app without using window.open.
+ * Reads public SnapScan settings (mode, snapCode, optional QR image) from Firestore.
+ */
+export async function getSnapScanPublicConfig(): Promise<SnapScanPublicConfig> {
+  try {
+    const snap = await getDoc(doc(db, 'app_settings', 'snapscan_public'));
+    if (snap.exists()) {
+      const data = snap.data();
+      const snapCode = String(data?.snapCode || '').trim();
+      const mode = data?.mode === 'demo' ? 'demo' : (snapCode ? 'live' : 'demo');
+      return {
+        snapCode,
+        mode,
+        qrImageUrl: String(data?.qrImageUrl || '').trim(),
+      };
+    }
+  } catch (e) {
+    console.warn('Could not load snapscan_public config:', e);
+  }
+  return { snapCode: '', mode: 'live', qrImageUrl: '' };
+}
+
+/**
+ * Saves customer-submitted SnapScan reference and optional screenshot proof to Firestore.
+ */
+export async function submitSnapScanManualProof(
+  orderDocId: string,
+  params: { reference?: string; proofImage?: string }
+): Promise<boolean> {
+  try {
+    await updateDoc(doc(db, 'snapscan_orders', orderDocId), {
+      customerReference: (params.reference || '').trim(),
+      proofImage: params.proofImage || '',
+      proofSubmittedAt: new Date().toISOString(),
+    });
+    return true;
+  } catch (e) {
+    console.warn('Could not save SnapScan manual proof:', e);
+    return false;
+  }
+}
+
+/**
+ * Checks whether a SnapScan order has been confirmed as Paid (via Firestore or Live SnapScan API).
+ */
+export async function checkSnapScanPaymentStatus(
+  orderDocId: string,
+  orderNumber: string
+): Promise<{ paid: boolean; message: string }> {
+  // 1. Check Firestore first (covers Admin manual approval & webhook updates)
+  try {
+    const orderSnap = await getDoc(doc(db, 'snapscan_orders', orderDocId));
+    if (orderSnap.exists() && orderSnap.data()?.status === 'Paid') {
+      return { paid: true, message: 'Ticket Approved' };
+    }
+  } catch {}
+
+  // 2. If Live Mode, query SnapScan's official verification endpoint via authenticated server proxy
+  try {
+    const pub = await getSnapScanPublicConfig();
+    if (pub.mode === 'live') {
+      const safeRef =
+        orderNumber
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]/g, '-')
+          .replace(/-+/g, '-')
+          .replace(/^-|-$/g, '') || orderNumber;
+
+      const { data: sessionData } = await supabase.auth.getSession();
+      const token = sessionData?.session?.access_token;
+      if (token) {
+        const res = await fetch('/api/snapscan/verify-payment', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ merchantReference: safeRef }),
+        });
+        const data = await res.json();
+        if (res.ok && data?.paid) {
+          await toggleSnapScanOrderPaid(orderDocId, true);
+          return { paid: true, message: 'Ticket Approved' };
+        }
+      }
+    }
+  } catch {}
+
+  return {
+    paid: false,
+    message: 'Waiting for SnapScan confirmation - please wait',
+  };
+}
+
+/**
+ * Creates a SnapScan payment URL for any order amount.
+ * In Demo/Manual mode, falls back to a demo SnapScan QR payload if no SnapCode is saved yet.
+ */
+export async function createSnapScanPayment(params: {
+  amountInRands: number;
+  orderNumber: string;
+}): Promise<{ success: boolean; paymentUrl?: string; error?: string }> {
+  const pub = await getSnapScanPublicConfig();
+  const snapCode = pub.snapCode || (await getPublicSnapCode()) || 'DEMO-SNAPSCAN';
+
+  const paymentUrl = buildSnapScanUrl(params.amountInRands, params.orderNumber, snapCode);
+  return {
+    success: true,
+    paymentUrl,
+  };
+}
+
+/**
+ * Strictly allows ONLY https:// payment URLs and blocks external app schemes
+ * (snapscan://, intent://, market://, play.google.com).
+ */
+export function isAllowedHttpsPaymentUrl(url: string): boolean {
+  const clean = String(url || '').trim();
+  const lower = clean.toLowerCase();
+  if (!lower.startsWith('https://')) return false;
+  if (
+    lower.startsWith('snapscan://') ||
+    lower.startsWith('intent://') ||
+    lower.startsWith('market://') ||
+    lower.includes('play.google.com')
+  ) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Opens an allowed https:// payment link without using window.open or external app deep links.
  */
 export function openSnapScanLink(url: string): void {
-  if (typeof document === 'undefined' || !url) return;
+  if (typeof document === 'undefined' || !isAllowedHttpsPaymentUrl(url)) return;
   const a = document.createElement('a');
   a.href = url;
   a.target = '_blank';

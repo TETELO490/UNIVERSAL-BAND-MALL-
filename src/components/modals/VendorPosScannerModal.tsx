@@ -11,8 +11,7 @@ import {
   CreditCard,
   TrendingUp,
 } from 'lucide-react';
-import { doc, getDoc } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { doc, getDoc, db } from '../../supabase';
 import { searchCustomerByIdOrPhone } from '../../utils/customerDirectory';
 import { parseCustomerQrScan } from '../../utils/customerQr';
 import confetti from 'canvas-confetti';

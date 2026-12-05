@@ -10,8 +10,8 @@ import {
   runTransaction,
   increment,
   serverTimestamp,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+  db,
+} from '../supabase';
 import { useApp } from '../context/AppContext';
 import { ReservationDoc } from '../types';
 import { isAlcoholItem } from '../utils/ageHelper';

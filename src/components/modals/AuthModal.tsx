@@ -22,7 +22,7 @@ import {
   sendFirebaseVerificationLink,
   checkFirebaseEmailVerified,
 } from '../../utils/emailVerificationService';
-import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../../firebase';
+import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../../supabase';
 import { AccountSecurityVerification } from '../multilock/AccountSecurityVerification';
 import { UserProfile } from '../../types';
 
@@ -39,6 +39,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose, reason
     registerWithEmail,
     loginAsAdminMaster,
     setActiveModal,
+    navigateTo,
     setCurrentUser,
     setWelcomeMessage,
     setPendingVerification,
@@ -473,9 +474,22 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose, reason
             </div>
 
             <div>
-              <label className="block text-[11px] font-bold text-gray-300 mb-1">
-                Password
-              </label>
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-[11px] font-bold text-gray-300">
+                  Password
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onClose) onClose();
+                    setActiveModal(null);
+                    navigateTo('/forgot-password');
+                  }}
+                  className="text-[11px] font-bold text-[#FACC15] hover:underline cursor-pointer"
+                >
+                  Forgot Password?
+                </button>
+              </div>
               <div className="relative">
                 <Lock className="w-3.5 h-3.5 text-gray-500 absolute left-3 top-3 pointer-events-none" />
                 <input

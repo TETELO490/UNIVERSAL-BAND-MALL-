@@ -1,8 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { Html5Qrcode } from 'html5-qrcode';
 import { ensureCameraPermission } from '../utils/nativePermissions';
-import { db } from '../firebase';
-import { doc, getDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { db, doc, getDoc, updateDoc, collection, query, where, getDocs } from '../supabase';
 import {
   parseCustomerQrScan,
   doesTicketMatchCustomerQr,

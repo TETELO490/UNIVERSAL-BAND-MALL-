@@ -2,8 +2,7 @@ import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import { Html5Qrcode, Html5QrcodeCameraScanConfig } from 'html5-qrcode';
 import { useApp } from '../../context/AppContext';
 import { Ticket, AttendanceStatus } from '../../types';
-import { db } from '../../firebase';
-import { doc, getDoc, collection, query, where, getDocs } from 'firebase/firestore';
+import { db, doc, getDoc, collection, query, where, getDocs } from '../../supabase';
 import {
   X,
   Camera,

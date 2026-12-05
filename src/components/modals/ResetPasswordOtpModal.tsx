@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { sendPasswordResetEmail } from 'firebase/auth';
-import { auth, firebaseConfig, getActionCodeSettings } from '../../firebase';
+import { sendPasswordResetEmail, auth, firebaseConfig, getActionCodeSettings } from '../../supabase';
 import {
   X,
   Mail,

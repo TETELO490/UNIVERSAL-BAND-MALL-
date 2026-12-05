@@ -1,10 +1,19 @@
 // ============================================================================
-// FIREBASE AUTH EMAIL VERIFICATION SERVICE (ONLY FIREBASE - NO EMAILJS / NO FAKE OTP)
+// SUPABASE AUTH EMAIL VERIFICATION SERVICE
 // ============================================================================
 
-import { User, sendEmailVerification, reload, signOut, signInWithEmailAndPassword } from 'firebase/auth';
-import { doc, setDoc } from 'firebase/firestore';
-import { auth, db, getActionCodeSettings } from '../firebase';
+import {
+  User,
+  sendEmailVerification,
+  reload,
+  signOut,
+  signInWithEmailAndPassword,
+  doc,
+  setDoc,
+  auth,
+  db,
+  getActionCodeSettings,
+} from '../supabase';
 
 export const SUPPORT_EMAIL = 'Tetelophokwane90@gmail.com';
 export const SUPPORT_PHONE = '0763046653';

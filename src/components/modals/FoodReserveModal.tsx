@@ -18,8 +18,7 @@ import {
   RefreshCw,
 } from 'lucide-react';
 import { searchCustomerByIdOrPhone, VerifiedCustomerProfile } from '../../utils/customerDirectory';
-import { doc, collection, setDoc, serverTimestamp } from 'firebase/firestore';
-import { db } from '../../firebase';
+import { doc, collection, setDoc, serverTimestamp, db } from '../../supabase';
 import confetti from 'canvas-confetti';
 import { resolveCustomerQrId } from '../../utils/customerQr';
 

@@ -8,8 +8,11 @@ import {
   query,
   where,
   serverTimestamp,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+  db,
+  isFirestoreQuotaError,
+  isFirestoreQuotaExceeded,
+  markFirestoreQuotaExceeded,
+} from '../supabase';
 import { BinnedItem, Ticket, ReservationDoc } from '../types';
 import { moveTicketToBill } from './billingService';
 
@@ -61,6 +64,10 @@ export async function runAutoBinCheck(): Promise<{
   let binnedTicketsCount = 0;
   let binnedReservationsCount = 0;
   let purgedItemsCount = 0;
+
+  if (isFirestoreQuotaExceeded()) {
+    return { binnedTicketsCount, binnedReservationsCount, purgedItemsCount };
+  }
 
   try {
     // 1. Process Tickets
@@ -188,6 +195,9 @@ export async function runAutoBinCheck(): Promise<{
       }
     }
   } catch (err) {
+    if (isFirestoreQuotaError(err)) {
+      markFirestoreQuotaExceeded();
+    }
     console.warn('Auto-bin execution error:', err);
   }
 

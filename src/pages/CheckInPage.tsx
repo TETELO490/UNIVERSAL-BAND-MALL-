@@ -1,8 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Ticket } from '../types';
-import { db } from '../firebase';
-import { collection, onSnapshot, doc, runTransaction } from 'firebase/firestore';
+import { db, collection, onSnapshot, doc, runTransaction } from '../supabase';
 import {
   Search,
   CheckCircle2,

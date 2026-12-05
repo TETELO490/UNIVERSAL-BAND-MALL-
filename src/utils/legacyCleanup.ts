@@ -142,13 +142,12 @@ export function getUserOwnedEventIds(
 export function isUserVerifiedAdminSession(user: Partial<UserProfile> | null | undefined): boolean {
   if (!user || !user.isRegistered || !user.id || user.id === 'guest_user') return false;
   const roleLower = (user.role || '').toLowerCase();
+  const isAdminAccount = roleLower === 'admin' || isAuthorizedAdminEmail(user.email);
   const hasSession =
     typeof window !== 'undefined' &&
     localStorage.getItem('ub_admin_session') === 'true' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
-  return Boolean(
-    hasSession && (roleLower === 'admin' || isAuthorizedAdminEmail(user.email))
-  );
+  return Boolean(hasSession && isAdminAccount);
 }
 
 /**

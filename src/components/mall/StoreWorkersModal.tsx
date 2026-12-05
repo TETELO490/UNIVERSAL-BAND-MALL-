@@ -98,7 +98,7 @@ export const StoreWorkersModal: React.FC<StoreWorkersModalProps> = ({
   };
 
   const handleCopyCredentials = (worker: StoreWorker) => {
-    const creds = `Universal Band Mall Staff Login:\nStore: ${storeName}\nName: ${worker.name}\nEmail: ${worker.email}\nPassword: ${worker.passwordHint || '(set by manager)'}\nRole: ${worker.role || 'Worker'}`;
+    const creds = `Universal Band Mall Staff Login:\nStore: ${storeName}\nName: ${worker.name}\nEmail: ${worker.email}\nPassword: (set by manager — use Reset Password if forgotten)\nRole: ${worker.role || 'Worker'}`;
     navigator.clipboard?.writeText(creds);
     setCopiedId(worker.id);
     setTimeout(() => setCopiedId(null), 2500);

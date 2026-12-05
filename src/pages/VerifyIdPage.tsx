@@ -1,8 +1,15 @@
 import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { db, storage } from '../firebase';
-import { doc, setDoc, serverTimestamp } from 'firebase/firestore';
-import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import {
+  db,
+  storage,
+  doc,
+  setDoc,
+  serverTimestamp,
+  ref,
+  uploadBytes,
+  getDownloadURL,
+} from '../supabase';
 import { compressImageForUpload, fileToBase64 } from '../utils/imageUploadHelper';
 import { calculateAgeFromSAID } from '../utils/ageHelper';
 import { DatePickerInput } from '../components/DatePickerInput';

@@ -1,4 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, useRef, useMemo } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { App as CapacitorApp } from '@capacitor/app';
+import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
 import {
   collection,
   doc,
@@ -12,14 +15,11 @@ import {
   where,
   increment,
   runTransaction,
-} from 'firebase/firestore';
-import {
   onAuthStateChanged,
   signInWithPopup,
   signInWithRedirect,
   getRedirectResult,
   signOut,
-  getAuth,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
   sendEmailVerification,
@@ -30,13 +30,21 @@ import {
   GoogleAuthProvider,
   signInWithCredential,
   User as FirebaseUser,
-} from 'firebase/auth';
-import { Capacitor } from '@capacitor/core';
-import { App as CapacitorApp } from '@capacitor/app';
-import { GoogleAuth } from '@codetrix-studio/capacitor-google-auth';
-import { auth, googleProvider, db, handleFirestoreError, OperationType, testConnection, getActionCodeSettings } from '../firebase';
-import { initializeApp, deleteApp } from 'firebase/app';
-import { firebaseConfig } from '../firebase';
+  createSecondaryAuthClient,
+  auth,
+  googleProvider,
+  db,
+  handleFirestoreError,
+  OperationType,
+  testConnection,
+  getActionCodeSettings,
+  isFirestoreQuotaError,
+  isFirestoreQuotaExceeded,
+  markFirestoreQuotaExceeded,
+  firebaseConfig,
+  supabase,
+  setAdminSessionToken,
+} from '../supabase';
 import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, BuyTicketAlarmConfig, ActivePaymentAlarm, ActiveBuyTicketAlarm, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment } from '../types';
 import { calculatePlatformFee, getPhoneLookupFeeSplit, MALL_FEES } from '../utils/mallFees';
 import { isAlcoholItem } from '../utils/ageHelper';
@@ -211,6 +219,11 @@ interface AppContextType {
   pendingVerification: { email: string; fullName?: string } | null;
   setPendingVerification: (val: { email: string; fullName?: string } | null) => void;
   loginAsAdminMaster: () => void;
+  loginAdminDirect: (
+    email: string,
+    password: string,
+    mode: 'claim' | 'login'
+  ) => Promise<{ success: boolean; error?: string; needsClaim?: boolean }>;
   sendEmailOtp: (email: string) => Promise<{ success: boolean; otp?: string; error?: string }>;
   resetPasswordWithOtp: (
     email: string,
@@ -613,6 +626,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [isAppReady, setIsAppReady] = useState<boolean>(false);
   const googleRegistrationLockRef = useRef<boolean>(false);
   const authRegistrationLockRef = useRef<boolean>(false);
+  const authLoginLockRef = useRef<boolean>(false);
   const setAuthRegistrationLock = (locked: boolean) => {
     authRegistrationLockRef.current = locked;
   };
@@ -1233,6 +1247,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const configSeedAttemptedRef = useRef(false);
+
   useEffect(() => {
     let unsub: (() => void) | null = null;
     try {
@@ -1248,10 +1264,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             const defaultBase = 'https://Universalbandmallt.co.za';
             setAppBaseUrl(defaultBase);
             setConfiguredBaseUrl(defaultBase);
-            void setDoc(doc(db, 'app_settings', 'config'), { baseUrl: defaultBase, updatedAt: new Date().toISOString() }, { merge: true }).catch(() => {});
+            if (!configSeedAttemptedRef.current && isAdminSessionActive() && !isFirestoreQuotaExceeded()) {
+              configSeedAttemptedRef.current = true;
+              void setDoc(doc(db, 'app_settings', 'config'), { baseUrl: defaultBase, updatedAt: new Date().toISOString() }, { merge: true }).catch((err) => {
+                if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+              });
+            }
           }
         },
-        () => {}
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        }
       );
     } catch {}
     return () => {
@@ -2104,6 +2127,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const terminateAdminSession = async () => {
+    setAdminSessionToken(null);
     localStorage.removeItem('ub_admin_session');
     localStorage.removeItem('ub_admin_email');
     sessionStorage.removeItem('ub_admin_5locks_passed');
@@ -2224,15 +2248,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [activeModal, currentRoute, setActiveModal, setWelcomeMessage, setCurrentRoute, setSelectedStoreId]);
 
   useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const params = new URLSearchParams(window.location.search);
-      const mode = params.get('mode');
-      const oobCode = params.get('oobCode');
-      if (mode === 'resetPassword' && oobCode) {
-        setResetPasswordCode(oobCode);
-        setActiveModal('new-password');
+    if (typeof window === 'undefined') return;
+
+    const params = new URLSearchParams(window.location.search);
+    const hashRaw = window.location.hash.startsWith('#') ? window.location.hash.slice(1) : window.location.hash;
+    const hashParams = new URLSearchParams(hashRaw);
+
+    const mode = params.get('mode');
+    const oobCode = params.get('oobCode');
+    if (mode === 'resetPassword' && oobCode) {
+      setResetPasswordCode(oobCode);
+      setActiveModal('new-password');
+    }
+
+    const typeParam = params.get('type') || hashParams.get('type');
+    if (
+      window.location.pathname.startsWith('/reset-password') ||
+      typeParam === 'recovery'
+    ) {
+      try {
+        sessionStorage.setItem('ub_recovery_in_progress', '1');
+      } catch {}
+      if (!window.location.pathname.startsWith('/reset-password')) {
+        setCurrentRoute('/reset-password');
       }
     }
+
+    const { data: recoverySub } = supabase.auth.onAuthStateChange((event) => {
+      if (event === 'PASSWORD_RECOVERY') {
+        try {
+          sessionStorage.setItem('ub_recovery_in_progress', '1');
+        } catch {}
+        setCurrentRoute('/reset-password');
+      }
+    });
+
+    return () => {
+      recoverySub?.subscription?.unsubscribe();
+    };
   }, []);
 
   useEffect(() => {
@@ -2632,13 +2685,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [currentUser.id, currentUser.isRegistered]);
 
   // Also listen to users document for live walletBalance changes and live deletion
+  const autoProvisionedUserIdsRef = useRef<Set<string>>(new Set());
   useEffect(() => {
     if (!currentUser.id || currentUser.id === 'guest_user') return;
     const uRef = doc(db, 'users', currentUser.id);
     const unsubUser = onSnapshot(uRef, async (snap) => {
       if (!snap.exists()) {
-        if (currentUser.isRegistered) {
-          console.log('User document missing in Firestore during live watch. Auto-provisioning.');
+        if (
+          currentUser.isRegistered &&
+          !isFirestoreQuotaExceeded() &&
+          !autoProvisionedUserIdsRef.current.has(currentUser.id)
+        ) {
+          autoProvisionedUserIdsRef.current.add(currentUser.id);
           const cleanEmail = (currentUser.email || '').toLowerCase().trim();
           const syncDoc = {
             id: currentUser.id,
@@ -2653,7 +2711,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             isRegistered: true,
             emailVerified: true,
           };
-          await setDoc(doc(db, 'users', currentUser.id), cleanForFirestore(syncDoc), { merge: true }).catch(() => {});
+          await setDoc(doc(db, 'users', currentUser.id), cleanForFirestore(syncDoc), { merge: true }).catch((err) => {
+            if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+          });
         }
         return;
       }
@@ -3055,13 +3115,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         (err) => handleFirestoreError(err, OperationType.LIST, 'menu_softdrinks')
       );
 
-      // Deferred background tasks (1s after initial mount to keep first render instantaneous)
+      // Deferred background maintenance (only run heavy sweeps for verified admins, max once per 6 hours)
       const timer = setTimeout(() => {
+        if (isFirestoreQuotaExceeded()) return;
         testConnection().catch(() => {});
+        if (!isAdminSessionActive()) return;
+        const SIX_HOURS_MS = 6 * 60 * 60 * 1000;
+        let lastSweepAt = 0;
+        try {
+          lastSweepAt = Number(localStorage.getItem('ub_last_maintenance_sweep_at') || 0);
+        } catch {}
+        if (Date.now() - lastSweepAt < SIX_HOURS_MS) return;
+        try {
+          localStorage.setItem('ub_last_maintenance_sweep_at', String(Date.now()));
+        } catch {}
         cleanupLegacyTestArtifacts().catch((err) => console.warn('Legacy cleanup:', err));
         runAutoBinCheck().catch((err) => console.warn('Startup auto-bin sweep:', err));
         archiveExpiredEvents().catch((err) => console.warn('Startup auto-archive sweep:', err));
-      }, 1000);
+      }, 1500);
 
       return () => {
         clearTimeout(timer);
@@ -3476,10 +3547,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       payshapRequestSent: false,
     };
 
-    try {
-      await setDoc(doc(db, 'tickets', newTicket.id), cleanForFirestore(newTicket));
-    } catch (e) {
-      console.warn('Could not write ticket to Firestore:', e);
+    if (!isFirestoreQuotaExceeded()) {
+      try {
+        const writePromise = setDoc(doc(db, 'tickets', newTicket.id), cleanForFirestore(newTicket));
+        await Promise.race([
+          writePromise,
+          new Promise((resolve) => setTimeout(resolve, 1500)),
+        ]);
+      } catch (e) {
+        if (isFirestoreQuotaError(e)) {
+          markFirestoreQuotaExceeded();
+        }
+        console.warn('Could not write ticket to Firestore:', e);
+      }
     }
 
     setTickets((prev) => [newTicket, ...prev]);
@@ -3583,10 +3663,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
+    if (isFirestoreQuotaExceeded()) {
+      return true;
+    }
+
     try {
       await updateDoc(doc(db, 'tickets', ticketId), cleanForFirestore(updates));
       return true;
     } catch (e) {
+      if (isFirestoreQuotaError(e)) {
+        markFirestoreQuotaExceeded();
+      }
       console.warn('Failed to update ticket payment status in Firestore:', e);
       return true;
     }
@@ -5611,16 +5698,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  // Helper to check admin email
+  // Helper to check explicit server/env allowlisted admin emails
   const isEmailAdmin = (email?: string) => {
-    if (!email) return false;
-    const clean = email.trim().toLowerCase();
-    return (
-      clean === 'tetelophokwane98@gmail.com' ||
-      clean === 'admin@universalband.co.za' ||
-      clean === 'admin@ub.co.za' ||
-      isAuthorizedAdminEmail(clean)
-    );
+    return isAuthorizedAdminEmail(email);
   };
 
   // Firebase Auth listener
@@ -5630,8 +5710,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setIsAppReady(true); // App ready once auth state resolved
       if (!user) return;
 
-      // Do not overwrite session if secondary security verification or registration is actively in progress
-      if (pendingSecurityAuthRef.current || googleRegistrationLockRef.current || authRegistrationLockRef.current) return;
+      // Do not overwrite or sign out a temporary Supabase password recovery session while on /reset-password
+      const isPasswordRecovery =
+        typeof window !== 'undefined' &&
+        (window.location.pathname.startsWith('/reset-password') ||
+          window.location.search.includes('type=recovery') ||
+          window.location.hash.includes('type=recovery'));
+      if (isPasswordRecovery) return;
+
+      // Do not overwrite session if secondary security verification, registration, or login is actively in progress
+      if (
+        pendingSecurityAuthRef.current ||
+        googleRegistrationLockRef.current ||
+        authRegistrationLockRef.current ||
+        authLoginLockRef.current
+      )
+        return;
 
       const isRegistered = localStorage.getItem('ub_has_registered') === 'true';
       const isAdminSession = localStorage.getItem('ub_admin_session') === 'true';
@@ -5704,7 +5798,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             walletBalance: typeof userDocData?.walletBalance === 'number' ? userDocData.walletBalance : 0,
             createdAt: userDocData?.createdAt || new Date().toISOString(),
             isRegistered: true,
-            emailVerified: user.emailVerified || true,
+            emailVerified: Boolean(user.emailVerified),
             customerQrId: autoCustQrId || undefined,
           };
           await setDoc(doc(db, 'users', user.uid), cleanForFirestore(newDoc), { merge: true }).catch(() => {});
@@ -5724,9 +5818,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           userDocData?.role === 'Admin' ||
           userDocData?.role === 'admin' ||
           userDocData?.isAdmin === true;
-        const isAdmin = isEmailAdmin(email) || isDocAdmin || isAdminSession;
+        const isAdmin = isEmailAdmin(email) || isDocAdmin;
         if (isAdmin && email) {
-          addAuthorizedAdminEmail(email);
           if (localStorage.getItem('ub_admin_session') !== 'true') {
             await signOut(auth).catch(() => {});
             setFirebaseUser(null);
@@ -5849,77 +5942,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const resetPasswordWithOtp = async (
     email: string,
-    otp: string,
-    newPass: string
-  ): Promise<{ success: boolean; error?: string }> => {
-    const cleanEmail = email.trim().toLowerCase();
-    const cleanOtp = otp.trim();
-
-    if (!cleanEmail) {
-      return { success: false, error: 'Email address is required.' };
-    }
-    if (!cleanOtp || cleanOtp.length !== 6) {
-      return { success: false, error: 'Please enter a valid 6-digit OTP code.' };
-    }
-    if (!newPass || newPass.length < 6) {
-      return { success: false, error: 'New password must be at least 6 characters.' };
-    }
-
-    const rawOtp = localStorage.getItem(`ub_otp_${cleanEmail}`);
-    if (!rawOtp) {
-      return { success: false, error: 'No active OTP session found. Please request a new OTP code.' };
-    }
-
-    try {
-      const payload = JSON.parse(rawOtp);
-      if (payload.otp !== cleanOtp) {
-        return { success: false, error: 'Invalid 6-digit OTP code. Please check and try again.' };
-      }
-      if (Date.now() > payload.expiresAt) {
-        return { success: false, error: 'OTP code has expired. Please request a new OTP.' };
-      }
-    } catch (e) {
-      return { success: false, error: 'Invalid OTP session data.' };
-    }
-
-    // Update password in local registered users array
-    try {
-      const rawUsers = localStorage.getItem('ub_registered_users');
-      if (rawUsers) {
-        const usersList: any[] = JSON.parse(rawUsers);
-        const updated = usersList.map((u) => {
-          if (u.email?.toLowerCase() === cleanEmail) {
-            return { ...u, password: newPass };
-          }
-          return u;
-        });
-        localStorage.setItem('ub_registered_users', JSON.stringify(updated));
-      }
-    } catch (e) {}
-
-    // Update current user profile if matching email
-    if (currentUser.email?.toLowerCase() === cleanEmail) {
-      const updatedProf = { ...currentUser, isRegistered: true };
-      setCurrentUser(updatedProf);
-      localStorage.setItem('ub_user_profile', JSON.stringify(updatedProf));
-    }
-
-    // Update in Firebase Auth if currently logged in
-    if (auth.currentUser && auth.currentUser.email?.toLowerCase() === cleanEmail) {
-      try {
-        await updatePassword(auth.currentUser, newPass);
-      } catch (e) {
-        console.warn('Firebase Auth update password notice:', e);
-      }
-    }
-
-    localStorage.removeItem(`ub_otp_${cleanEmail}`);
-    setWelcomeMessage('Password changed successfully! You can now log in.');
-    return { success: true };
-  };
-
-  const resetPasswordDirectly = async (
-    email: string,
+    _otp: string,
     newPass: string
   ): Promise<{ success: boolean; error?: string }> => {
     const cleanEmail = email.trim().toLowerCase();
@@ -5930,35 +5953,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, error: 'New password must be at least 6 characters.' };
     }
 
-    // Update password in local registered users array
-    try {
-      const rawUsers = localStorage.getItem('ub_registered_users');
-      if (rawUsers) {
-        const usersList: any[] = JSON.parse(rawUsers);
-        const updated = usersList.map((u) => {
-          if (u.email?.toLowerCase() === cleanEmail) {
-            return { ...u, password: newPass };
-          }
-          return u;
-        });
-        localStorage.setItem('ub_registered_users', JSON.stringify(updated));
-      }
-    } catch (e) {}
-
-    // Update current user profile if matching email
-    if (currentUser.email?.toLowerCase() === cleanEmail) {
-      const updatedProf = { ...currentUser, isRegistered: true };
-      setCurrentUser(updatedProf);
-      localStorage.setItem('ub_user_profile', JSON.stringify(updatedProf));
+    // Require a verified authenticated recovery session — never trust client localStorage OTP tokens
+    if (!auth.currentUser || auth.currentUser.email?.toLowerCase() !== cleanEmail) {
+      return {
+        success: false,
+        error: 'Please open the password reset link sent to your email address to verify ownership first.',
+      };
     }
 
-    // Also attempt Firebase password reset email in background
+    try {
+      await updatePassword(auth.currentUser, newPass);
+      setWelcomeMessage('Password changed successfully! You can now log in.');
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Could not update password. Please use the email reset link.',
+      };
+    }
+  };
+
+  const resetPasswordDirectly = async (
+    email: string,
+    _newPass: string
+  ): Promise<{ success: boolean; error?: string }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+      return { success: false, error: 'Please enter a valid email address.' };
+    }
+
     try {
       await sendPasswordResetEmail(auth, cleanEmail, getActionCodeSettings());
-    } catch (e) {}
-
-    setWelcomeMessage('Password updated successfully! You can now log in.');
-    return { success: true };
+      setWelcomeMessage(`Password reset link sent to ${cleanEmail}. Check your inbox and spam folder.`);
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Failed to send password reset email. Please try again.',
+      };
+    }
   };
 
   const registerWithEmail = async (params: {
@@ -6030,7 +6063,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         walletBalance: signupBal,
         customerQrId: resolveCustomerQrId(uid),
         isRegistered: true,
-        emailVerified: isEmailAdmin(cleanEmail),
+        emailVerified: Boolean(userCredential.user.emailVerified),
       };
 
       try {
@@ -6049,21 +6082,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const existingList: any[] = existingRaw ? JSON.parse(existingRaw) : [];
         const existingIdx = existingList.findIndex((u) => u.email?.toLowerCase() === cleanEmail);
         if (existingIdx >= 0) {
-          existingList[existingIdx] = { ...newProfile, password };
+          existingList[existingIdx] = { ...newProfile };
         } else {
-          existingList.push({ ...newProfile, password });
+          existingList.push({ ...newProfile });
         }
         localStorage.setItem('ub_registered_users', JSON.stringify(existingList));
       } catch (e) {}
 
-      // 4. Auto-login user and grant immediate access
+      // 4. Auto-login user with session state
       setFirebaseUser(userCredential.user);
       setCurrentUser(newProfile);
       localStorage.setItem('wallet_balance', String(signupBal));
       localStorage.setItem(`ub_wallet_balance_${cleanEmail}`, String(signupBal));
       localStorage.setItem('ub_user_profile', JSON.stringify(newProfile));
       localStorage.setItem('ub_has_registered', 'true');
-      localStorage.setItem(`ub_email_verified_${cleanEmail}`, 'true');
       handleSetPendingVerification(null);
       setWelcomeMessage(`Welcome ${cleanName}! Account created successfully.`);
 
@@ -6139,7 +6171,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (e) {}
     }
 
-    // 1. Authenticate exclusively with Firebase Auth
+    // 1. Authenticate exclusively with Supabase Auth
+    authLoginLockRef.current = true;
     try {
       const res = await signInWithEmailAndPassword(auth, targetEmail, pass);
       if (res.user) {
@@ -6284,18 +6317,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
 
         if (isAdmin) {
-          localStorage.removeItem('ub_admin_session');
-          sessionStorage.removeItem('ub_admin_5locks_passed');
+          localStorage.setItem('ub_admin_session', 'true');
+          sessionStorage.setItem('ub_admin_5locks_passed', 'true');
           localStorage.setItem('ub_admin_email', targetEmail.toLowerCase().trim());
-          setPendingAdminAuthUser(loggedInUser);
-          setIsAdminSecurityModalOpen(true);
-          return {
-            success: false,
-            requireAdminSecurity: true,
-            pendingUser: loggedInUser,
-            email: targetEmail,
-            fullName: loggedInUser.fullName || loggedInUser.name,
-          };
+          localStorage.setItem('wallet_balance', String(walletBal));
+          localStorage.setItem(`ub_wallet_balance_${targetEmail}`, String(walletBal));
+          localStorage.setItem('ub_user_profile', JSON.stringify(loggedInUser));
+          localStorage.setItem('ub_has_registered', 'true');
+          setPendingAdminAuthUser(null);
+          setIsAdminSecurityModalOpen(false);
+          setCurrentUser(loggedInUser);
+          handleSetPendingVerification(null);
+          setWelcomeMessage(`Welcome back, ${loggedInUser.name}! Admin access granted.`);
+          setActiveModal('admin-console');
+          setCurrentRoute('/');
+          return { success: true };
         }
 
         const needsSecurity = isAccountSecurityRequired(targetEmail, role, userDocData);
@@ -6344,136 +6380,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       console.warn('Firebase signInWithEmailAndPassword attempt notice:', authErr?.code, authErr?.message);
       const code = authErr?.code;
 
-      // Handle un-provisioned Admin / Promoter / known accounts or wrong credentials
+      // Reject failed authentication rather than auto-creating accounts over existing records
       if (
         code === 'auth/invalid-credential' ||
         code === 'auth/user-not-found' ||
         code === 'auth/invalid-login-credentials'
       ) {
-        const cleanTarget = targetEmail.toLowerCase().trim();
-        const isTargetAdminEmail = isEmailAdmin(cleanTarget);
-        const isKnownPromoter = INITIAL_PROMOTERS.some((p) => p.email.toLowerCase() === cleanTarget);
-
-        // Check if user exists in Firestore users or is Admin / Promoter
-        let isExistingUserInFirestore = false;
-        let existingFirestoreDoc: any = null;
-        try {
-          const q = query(collection(db, 'users'), where('email', '==', cleanTarget));
-          const snap = await getDocs(q);
-          if (!snap.empty) {
-            isExistingUserInFirestore = true;
-            existingFirestoreDoc = snap.docs[0].data();
-          } else if (isTargetAdminEmail) {
-            const adminDoc = await getDoc(doc(db, 'users', 'user_admin'));
-            if (adminDoc.exists()) {
-              isExistingUserInFirestore = true;
-              existingFirestoreDoc = adminDoc.data();
-            }
-          }
-        } catch (e) {}
-
-        const isDocAdmin =
-          existingFirestoreDoc?.role === 'Admin' ||
-          existingFirestoreDoc?.role === 'admin' ||
-          existingFirestoreDoc?.isAdmin === true;
-        const effectiveAdmin = isTargetAdminEmail || isDocAdmin;
-        if (effectiveAdmin) {
-          addAuthorizedAdminEmail(cleanTarget);
-        }
-
-        if (effectiveAdmin || isKnownPromoter || isExistingUserInFirestore) {
-          // Attempt to provision user in Firebase Auth with the entered password if first time
-          try {
-            const createRes = await createUserWithEmailAndPassword(auth, targetEmail, pass);
-            if (createRes.user) {
-              setFirebaseUser(createRes.user);
-              const role = effectiveAdmin
-                ? 'Admin'
-                : (existingFirestoreDoc?.role || (isKnownPromoter ? 'Promoter' : 'Customer'));
-
-              const fallbackAdminName =
-                cleanTarget === 'tetelophokwane98@gmail.com'
-                  ? 'Tetelo Phokwane'
-                  : (cleanTarget === 'admin@universalband.co.za' ? 'System Admin' : 'System Admin');
-
-              const resolvedName =
-                existingFirestoreDoc?.fullName && existingFirestoreDoc.fullName !== 'New User'
-                  ? existingFirestoreDoc.fullName
-                  : (existingFirestoreDoc?.name && existingFirestoreDoc.name !== 'New User'
-                      ? existingFirestoreDoc.name
-                      : (effectiveAdmin ? fallbackAdminName : targetEmail.split('@')[0]));
-
-              const loggedInUser: UserProfile = {
-                id: createRes.user.uid,
-                name: resolvedName,
-                fullName: resolvedName,
-                email: targetEmail,
-                phone: existingFirestoreDoc?.phone || '',
-                role,
-                walletBalance: existingFirestoreDoc?.walletBalance || 0,
-                assignedStoreId: existingFirestoreDoc?.assignedStoreId || '',
-                assignedStoreName: existingFirestoreDoc?.assignedStoreName || '',
-                customerQrId: resolveCustomerQrId(createRes.user.uid, existingFirestoreDoc?.customerQrId) || undefined,
-                isRegistered: true,
-                emailVerified: true,
-              };
-
-              try {
-                await setDoc(doc(db, 'users', createRes.user.uid), cleanForFirestore(loggedInUser), { merge: true });
-              } catch (dbErr) {
-                console.warn('Firestore doc sync notice:', dbErr);
-              }
-
-              if (effectiveAdmin) {
-                localStorage.removeItem('ub_admin_session');
-                sessionStorage.removeItem('ub_admin_5locks_passed');
-                localStorage.setItem('ub_admin_email', cleanTarget);
-                setPendingAdminAuthUser(loggedInUser);
-                setIsAdminSecurityModalOpen(true);
-                return {
-                  success: false,
-                  requireAdminSecurity: true,
-                  pendingUser: loggedInUser,
-                  email: targetEmail,
-                  fullName: loggedInUser.fullName || loggedInUser.name,
-                };
-              }
-
-              const needsSecurity = isAccountSecurityRequired(targetEmail, role, existingFirestoreDoc);
-              if (needsSecurity) {
-                setPendingSecurityAuth({
-                  pendingUser: loggedInUser,
-                  targetEmail,
-                  walletBal: loggedInUser.walletBalance || 0,
-                  isAdmin: effectiveAdmin,
-                });
-                return {
-                  success: false,
-                  requireSecurityVerification: true,
-                  pendingUser: loggedInUser,
-                  email: targetEmail,
-                  fullName: loggedInUser.fullName || loggedInUser.name,
-                };
-              }
-
-              setCurrentUser(loggedInUser);
-              localStorage.setItem('wallet_balance', String(loggedInUser.walletBalance || 0));
-              localStorage.setItem(`ub_wallet_balance_${targetEmail}`, String(loggedInUser.walletBalance || 0));
-              localStorage.setItem('ub_user_profile', JSON.stringify(loggedInUser));
-              localStorage.setItem('ub_has_registered', 'true');
-              handleSetPendingVerification(null);
-              setWelcomeMessage(`Welcome back, ${loggedInUser.name}!`);
-              setCurrentRoute('/');
-              return { success: true };
-            }
-          } catch (createErr: any) {
-            console.warn('Auto-create attempt during login notice:', createErr?.code);
-            if (createErr?.code === 'auth/email-already-in-use') {
-              return { success: false, error: 'Incorrect password for this account. Please check your password or use "Forgot Password".' };
-            }
-          }
-        }
-
         return { success: false, error: 'Invalid email or password. Please verify your credentials or register.' };
       }
 
@@ -6493,6 +6405,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: 'Network error. Please check your internet connection.' };
       }
       return { success: false, error: 'Invalid credentials. Please check your email and password.' };
+    } finally {
+      authLoginLockRef.current = false;
+    }
+  };
+
+  const loginAdminDirect = async (
+    email: string,
+    password: string,
+    mode: 'claim' | 'login'
+  ): Promise<{ success: boolean; error?: string; needsClaim?: boolean }> => {
+    const cleanEmail = email.trim().toLowerCase();
+    if (!cleanEmail) {
+      return { success: false, error: 'Please enter your admin email address.' };
+    }
+    if (!password) {
+      return { success: false, error: 'Please enter your password.' };
+    }
+
+    try {
+      const endpoint = mode === 'claim' ? '/api/admin/auth/claim' : '/api/admin/auth/login';
+      const resp = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: cleanEmail, password }),
+      });
+      const data = await resp.json().catch(() => null);
+
+      if (!resp.ok || !data?.success || !data?.token) {
+        return {
+          success: false,
+          needsClaim: Boolean(data?.needsClaim),
+          error: data?.error || 'Invalid admin credentials.',
+        };
+      }
+
+      setAdminSessionToken(String(data.token));
+
+      const displayName =
+        data?.user?.name ||
+        (cleanEmail === 'tetelophokwane98@gmail.com' ? 'Tetelo Phokwane' : 'System Admin');
+      const curBal = Number(localStorage.getItem('wallet_balance') || 0);
+      const adminUser: UserProfile = {
+        id: String(data?.user?.id || 'user_admin'),
+        name: displayName,
+        fullName: displayName,
+        email: cleanEmail,
+        phone: '',
+        role: 'Admin',
+        status: 'approved',
+        isApproved: true,
+        walletBalance: Number.isFinite(curBal) ? curBal : 0,
+        assignedStoreId: '',
+        assignedStoreName: '',
+        isRegistered: true,
+        emailVerified: true,
+      };
+
+      localStorage.setItem('ub_admin_session', 'true');
+      localStorage.setItem('ub_admin_email', cleanEmail);
+      sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+      sessionStorage.setItem('ub_app_active', 'true');
+      localStorage.setItem('ub_user_profile', JSON.stringify(adminUser));
+      localStorage.setItem('ub_has_registered', 'true');
+      setPendingAdminAuthUser(null);
+      setIsAdminSecurityModalOpen(false);
+      setCurrentUser(adminUser);
+      handleSetPendingVerification(null);
+      setWelcomeMessage(`Welcome, ${displayName}! Admin access unlocked.`);
+      setActiveModal('admin-console');
+      setCurrentRoute('/');
+
+      return { success: true };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err?.message || 'Could not reach server for admin verification.',
+      };
     }
   };
 
@@ -6660,6 +6649,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             };
           }
 
+          if (code === 'auth/redirect-initiated') {
+            if (options?.role) {
+              sessionStorage.setItem('ub_pending_google_role', JSON.stringify(options));
+            }
+            return { success: true };
+          }
+
           if (
             code === 'auth/popup-blocked' ||
             code === 'auth/operation-not-supported' ||
@@ -6810,13 +6806,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
         if (userRole === 'Admin' || isEmailAdmin(cleanEmail)) {
-          localStorage.removeItem('ub_admin_session');
-          sessionStorage.removeItem('ub_admin_5locks_passed');
+          const adminProfile: UserProfile = { ...gProfile, role: 'Admin', isRegistered: true, emailVerified: true };
+          localStorage.setItem('ub_admin_session', 'true');
+          sessionStorage.setItem('ub_admin_5locks_passed', 'true');
           if (cleanEmail) {
             localStorage.setItem('ub_admin_email', cleanEmail);
           }
-          setPendingAdminAuthUser({ ...gProfile, role: 'Admin' });
-          setIsAdminSecurityModalOpen(true);
+          localStorage.setItem('ub_user_profile', JSON.stringify(adminProfile));
+          localStorage.setItem('ub_has_registered', 'true');
+          setPendingAdminAuthUser(null);
+          setIsAdminSecurityModalOpen(false);
+          setCurrentUser(adminProfile);
+          setWelcomeMessage(`Welcome back, ${adminProfile.name}! Admin access granted.`);
+          setActiveModal('admin-console');
+          setCurrentRoute('/');
           return { success: true };
         }
 
@@ -6910,6 +6913,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       // b) DELETE admin account session from the app / device (local storage, admin vault, cached admin data)
       const adminEmail = (currentUser?.email || '').toLowerCase().trim();
+      setAdminSessionToken(null);
       localStorage.removeItem('ub_admin_session');
       localStorage.removeItem('ub_admin_email');
       sessionStorage.removeItem('ub_admin_5locks_passed');
@@ -8314,7 +8318,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return false;
       }
       const ageMs = Date.now() - (presence.lastPingMs || new Date(presence.lastSeenAt || 0).getTime());
-      if (presence.isOnline && ageMs < 180000) {
+      if (presence.isOnline && ageMs < 360000) {
         return true;
       }
     }
@@ -8335,15 +8339,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
+  const lastPresenceWriteMsRef = useRef<Record<string, { ms: number; isOnline: boolean }>>({});
+
   const updateStorePresence = async (storeId: string, isOnline: boolean) => {
     if (!storeId) return;
-    const now = new Date().toISOString();
+    const nowMs = Date.now();
+    const lastWrite = lastPresenceWriteMsRef.current[storeId];
+    const PRESENCE_WRITE_COOLDOWN_MS = 4 * 60 * 1000;
+    const isRedundantPing =
+      lastWrite &&
+      lastWrite.isOnline === isOnline &&
+      isOnline === true &&
+      nowMs - lastWrite.ms < PRESENCE_WRITE_COOLDOWN_MS;
+
+    const now = new Date(nowMs).toISOString();
     const presenceDoc: StorePresence = {
       storeId,
       isOnline,
       lastSeenAt: now,
-      lastPingMs: Date.now(),
-      activeDeviceId: currentUser?.id || `device_${Date.now()}`,
+      lastPingMs: nowMs,
+      activeDeviceId: currentUser?.id || `device_${nowMs}`,
       activeStaffName: currentUser?.name || currentUser?.fullName || 'Staff',
       activeStaffRole: currentUser?.role || 'Staff',
       activeStaffPhone: currentUser?.phone || '',
@@ -8363,8 +8378,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           [storeId]: presenceDoc,
         })
       );
+      if (isRedundantPing || isFirestoreQuotaExceeded()) {
+        return;
+      }
+      lastPresenceWriteMsRef.current[storeId] = { ms: nowMs, isOnline };
       await setDoc(doc(db, 'store_presence', storeId), cleanForFirestore(presenceDoc), { merge: true });
-    } catch (e) {}
+    } catch (e) {
+      if (isFirestoreQuotaError(e)) {
+        markFirestoreQuotaExceeded();
+      }
+    }
   };
 
   // --- Store Worker Account Management ---
@@ -8401,7 +8424,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         email: cleanEmail,
         phone: cleanPhone,
         role: assignedRole,
-        passwordHint: pass,
         createdBy: currentUser?.id || 'store_owner',
         createdAt: new Date().toISOString(),
         isOnline: true,
@@ -8424,11 +8446,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       try {
-        const secondaryApp = initializeApp(firebaseConfig, `WorkerApp_${Date.now()}`);
-        const secondaryAuth = getAuth(secondaryApp);
-        await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, pass);
-        await signOut(secondaryAuth);
-        await deleteApp(secondaryApp);
+        const secondaryClient = createSecondaryAuthClient();
+        await createUserWithEmailAndPassword(secondaryClient, cleanEmail, pass);
+        await signOut(secondaryClient);
       } catch (authErr: any) {
         if (authErr?.code !== 'auth/email-already-in-use') {
           console.warn('Secondary auth worker creation notice:', authErr);
@@ -8445,7 +8465,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const rawUsers = localStorage.getItem('ub_registered_users');
         const list = rawUsers ? JSON.parse(rawUsers) : [];
-        list.push({ ...workerProfile, password: pass });
+        list.push({ ...workerProfile });
         localStorage.setItem('ub_registered_users', JSON.stringify(list));
       } catch (e) {}
 
@@ -9078,6 +9098,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingVerification,
         setPendingVerification: handleSetPendingVerification,
         loginAsAdminMaster,
+        loginAdminDirect,
         sendEmailOtp,
         resetPasswordWithOtp,
         resetPasswordDirectly,

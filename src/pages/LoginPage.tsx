@@ -13,12 +13,13 @@ import {
   ArrowLeft,
   RefreshCw,
   ExternalLink,
+  KeyRound,
 } from 'lucide-react';
 import {
   sendFirebaseVerificationLink,
   checkFirebaseEmailVerified,
 } from '../utils/emailVerificationService';
-import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../firebase';
+import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../supabase';
 import { AccountSecurityVerification } from '../components/multilock/AccountSecurityVerification';
 import { UserProfile } from '../types';
 
@@ -32,7 +33,15 @@ export const LoginPage: React.FC = () => {
     cancelSecurityLogin,
     customLogoUrl,
     openAdminLoginFlow,
+    loginAdminDirect,
   } = useApp();
+
+  const [loginMode, setLoginMode] = useState<'USER' | 'ADMIN'>('USER');
+  const [adminEmail, setAdminEmail] = useState('tetelophokwane98@gmail.com');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminConfirmPassword, setAdminConfirmPassword] = useState('');
+  const [showAdminPassword, setShowAdminPassword] = useState(false);
+  const [adminNeedsClaim, setAdminNeedsClaim] = useState<boolean>(false);
 
   const [identifier, setIdentifier] = useState('');
   const [password, setPassword] = useState('');
@@ -47,6 +56,32 @@ export const LoginPage: React.FC = () => {
   const [isInSecurityVerify, setIsInSecurityVerify] = useState<boolean>(false);
   const [pendingSecurityUser, setPendingSecurityUser] = useState<UserProfile | null>(null);
   const [securityTargetEmail, setSecurityTargetEmail] = useState<string>('');
+
+  // Show notice if returning from resetting password & clear any stale recovery flag
+  useEffect(() => {
+    try {
+      sessionStorage.removeItem('ub_recovery_in_progress');
+      if (
+        sessionStorage.getItem('ub_password_reset_success') === '1' ||
+        (typeof window !== 'undefined' && window.location.search.includes('reset=success'))
+      ) {
+        sessionStorage.removeItem('ub_password_reset_success');
+        setInfoMessage('Password updated successfully! You can now log in with your new password.');
+        if (typeof window !== 'undefined' && window.location.search.includes('reset=success')) {
+          window.history.replaceState({}, '', '/login');
+        }
+      }
+    } catch {}
+
+    fetch('/api/admin/auth/status')
+      .then((r) => r.json())
+      .then((d) => {
+        if (typeof d?.needsClaim === 'boolean') {
+          setAdminNeedsClaim(d.needsClaim);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   // Cooldown timer
   useEffect(() => {
@@ -91,13 +126,63 @@ export const LoginPage: React.FC = () => {
           setUnverifiedEmail(res.email);
           setError('Email not verified. Please check your inbox for verification link. Check spam folder.');
         } else {
+          // If an admin enters their claimed server passcode on the main login form, verify it smoothly
+          if (identifier.trim().includes('@') && !adminNeedsClaim) {
+            const directRes = await loginAdminDirect(identifier.trim(), password, 'login');
+            if (directRes.success) {
+              return;
+            }
+          }
           setError(res.error || 'Invalid credentials. Please try again.');
         }
-      } else {
-        navigateTo('/');
       }
     } catch (err: any) {
       setError(err?.message || 'Login failed. Please check your details.');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  const handleAdminSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    setInfoMessage(null);
+
+    const cleanEmail = adminEmail.trim().toLowerCase();
+    if (!cleanEmail || !cleanEmail.includes('@')) {
+      setError('Please enter a valid admin email address.');
+      return;
+    }
+    if (!adminPassword || adminPassword.length < 6) {
+      setError('Password must be at least 6 characters long.');
+      return;
+    }
+    if (adminNeedsClaim && adminPassword !== adminConfirmPassword) {
+      setError('Passwords do not match.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const mode: 'claim' | 'login' = adminNeedsClaim ? 'claim' : 'login';
+      const directRes = await loginAdminDirect(cleanEmail, adminPassword, mode);
+      if (directRes.success) {
+        return;
+      }
+
+      if (!adminNeedsClaim) {
+        const supaRes = await loginWithEmailOrPhone(cleanEmail, adminPassword);
+        if (supaRes.success) {
+          return;
+        }
+      }
+
+      if (directRes.needsClaim) {
+        setAdminNeedsClaim(true);
+      }
+      setError(directRes.error || 'Invalid admin credentials.');
+    } catch (err: any) {
+      setError(err?.message || 'Admin login failed.');
     } finally {
       setIsLoading(false);
     }
@@ -200,6 +285,41 @@ export const LoginPage: React.FC = () => {
 
       {/* Card Container */}
       <div className="bg-[#141414] border border-white/10 rounded-3xl p-6 shadow-2xl backdrop-blur-xl">
+        {/* Mode Switcher: Log In vs Admin Access */}
+        <div className="flex bg-black/60 p-1 rounded-xl border border-white/10 mb-5 text-xs font-bold">
+          <button
+            type="button"
+            onClick={() => {
+              setLoginMode('USER');
+              setError(null);
+              setInfoMessage(null);
+            }}
+            className={`flex-1 py-2 rounded-lg transition cursor-pointer ${
+              loginMode === 'USER'
+                ? 'bg-[#FACC15] text-black shadow font-extrabold'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            Log In
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setLoginMode('ADMIN');
+              setError(null);
+              setInfoMessage(null);
+            }}
+            className={`flex-1 py-2 rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5 ${
+              loginMode === 'ADMIN'
+                ? 'bg-[#FACC15] text-black shadow font-extrabold'
+                : 'text-gray-400 hover:text-white'
+            }`}
+          >
+            <ShieldCheck className="w-3.5 h-3.5" />
+            <span>Admin Access</span>
+          </button>
+        </div>
+
         {/* Error Notification */}
         {error && (
           <div className="mb-5 flex items-start gap-2.5 p-3.5 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium animate-in fade-in zoom-in-95 duration-150">
@@ -250,6 +370,112 @@ export const LoginPage: React.FC = () => {
           </div>
         )}
 
+        {loginMode === 'ADMIN' ? (
+          <form onSubmit={handleAdminSubmit} className="space-y-4">
+            <div className="p-3 rounded-xl bg-[#FACC15]/10 border border-[#FACC15]/30 text-[11px] text-yellow-200 flex items-start gap-2">
+              <KeyRound className="w-4 h-4 text-[#FACC15] shrink-0 mt-0.5" />
+              <span>
+                {adminNeedsClaim
+                  ? 'First-run admin setup: choose a password for your admin account to claim and open the Admin Console immediately.'
+                  : 'Enter your admin email and password to open the Admin Console directly.'}
+              </span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-300 mb-1.5">
+                Admin Email
+              </label>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                  <Mail className="w-4 h-4" />
+                </div>
+                <input
+                  type="email"
+                  required
+                  value={adminEmail}
+                  onChange={(e) => setAdminEmail(e.target.value)}
+                  placeholder="tetelophokwane98@gmail.com"
+                  className="w-full pl-10 pr-4 py-2.5 bg-black/60 border border-white/10 rounded-xl text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] focus:ring-1 focus:ring-[#FACC15] transition"
+                />
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label className="block text-xs font-bold text-gray-300">
+                  {adminNeedsClaim ? 'Set Admin Password' : 'Admin Password'}
+                </label>
+                {!adminNeedsClaim && (
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('/forgot-password')}
+                    className="text-[11px] font-extrabold text-[#FACC15] hover:underline cursor-pointer"
+                  >
+                    Forgot Password?
+                  </button>
+                )}
+              </div>
+              <div className="relative">
+                <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                  <Lock className="w-4 h-4" />
+                </div>
+                <input
+                  type={showAdminPassword ? 'text' : 'password'}
+                  required
+                  minLength={6}
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder={adminNeedsClaim ? 'Choose password (min 6 chars)' : 'Enter admin password'}
+                  className="w-full pl-10 pr-10 py-2.5 bg-black/60 border border-white/10 rounded-xl text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] focus:ring-1 focus:ring-[#FACC15] transition"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowAdminPassword(!showAdminPassword)}
+                  className="absolute inset-y-0 right-0 pr-3 flex items-center text-gray-400 hover:text-white"
+                >
+                  {showAdminPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                </button>
+              </div>
+            </div>
+
+            {adminNeedsClaim && (
+              <div>
+                <label className="block text-xs font-bold text-gray-300 mb-1.5">
+                  Confirm Admin Password
+                </label>
+                <div className="relative">
+                  <div className="absolute inset-y-0 left-0 pl-3.5 flex items-center pointer-events-none text-gray-400">
+                    <Lock className="w-4 h-4" />
+                  </div>
+                  <input
+                    type={showAdminPassword ? 'text' : 'password'}
+                    required
+                    minLength={6}
+                    value={adminConfirmPassword}
+                    onChange={(e) => setAdminConfirmPassword(e.target.value)}
+                    placeholder="Confirm admin password"
+                    className="w-full pl-10 pr-4 py-2.5 bg-black/60 border border-white/10 rounded-xl text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] focus:ring-1 focus:ring-[#FACC15] transition"
+                  />
+                </div>
+              </div>
+            )}
+
+            <button
+              type="submit"
+              disabled={isLoading}
+              className="w-full mt-2 flex items-center justify-center gap-2 bg-[#FACC15] hover:bg-yellow-400 active:scale-[0.98] text-black font-extrabold py-3 px-4 rounded-xl text-sm shadow-lg shadow-yellow-400/20 transition duration-150 disabled:opacity-50 cursor-pointer"
+            >
+              {isLoading ? (
+                <span>Opening Admin Console...</span>
+              ) : (
+                <>
+                  <span>{adminNeedsClaim ? 'Claim Admin & Log In' : 'Log In as Admin'}</span>
+                  <ArrowRight className="w-4 h-4 stroke-[2.5]" />
+                </>
+              )}
+            </button>
+          </form>
+        ) : (
         <form onSubmit={handleSubmit} className="space-y-4">
           {/* 1. Email or Phone */}
           <div>
@@ -279,7 +505,7 @@ export const LoginPage: React.FC = () => {
               </label>
               <button
                 type="button"
-                onClick={() => setActiveModal('reset-password-otp')}
+                onClick={() => navigateTo('/forgot-password')}
                 className="text-[11px] font-extrabold text-[#FACC15] hover:underline cursor-pointer"
               >
                 Forgot Password?
@@ -329,6 +555,7 @@ export const LoginPage: React.FC = () => {
             )}
           </button>
         </form>
+        )}
 
         {/* Divider */}
         <div className="my-5 flex items-center gap-3">
@@ -373,17 +600,10 @@ export const LoginPage: React.FC = () => {
           )}
         </div>
 
-        {/* Switch to Register */}
+        {/* Registration temporarily bypassed */}
         <div className="mt-5 text-center space-y-3">
-          <p className="text-xs text-gray-400">
-            Don't have an account?{' '}
-            <button
-              type="button"
-              onClick={() => navigateTo('/register')}
-              className="text-[#FACC15] font-extrabold hover:underline ml-1 cursor-pointer"
-            >
-              Register Now
-            </button>
+          <p className="text-[11px] text-gray-500">
+            Registration is temporarily bypassed for direct login.
           </p>
 
           <button

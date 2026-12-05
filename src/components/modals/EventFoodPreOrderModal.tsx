@@ -1,8 +1,17 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../../context/AppContext';
 import { EventItem, MenuItemDoc, Ticket, CartItem, ReservationDoc } from '../../types';
-import { db } from '../../firebase';
-import { collection, query, where, onSnapshot, doc, setDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import {
+  db,
+  collection,
+  query,
+  where,
+  onSnapshot,
+  doc,
+  setDoc,
+  updateDoc,
+  serverTimestamp,
+} from '../../supabase';
 import { getUserAge, isAlcoholItem } from '../../utils/ageHelper';
 import { isEventExpired } from '../../utils/dateHelper';
 import {
@@ -737,7 +746,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                       Select Payment Method:
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(['Capitec Pay', 'Ozow', 'PayShap', 'Wallet'] as const).map((m) => (
+                      {(['Capitec Pay', 'Ozow', 'Wallet'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"

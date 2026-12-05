@@ -1,12 +1,8 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { EventItem, MenuItemDoc } from '../types';
-import { db } from '../firebase';
-import { getUserAge, isAlcoholItem } from '../utils/ageHelper';
-import { isEventExpired, getDefaultFutureEventDate } from '../utils/dateHelper';
-import { fileToBase64 } from '../utils/imageUploadHelper';
-import { ensurePhotosPermission } from '../utils/nativePermissions';
 import {
+  db,
   collection,
   query,
   where,
@@ -18,7 +14,11 @@ import {
   runTransaction,
   increment,
   serverTimestamp,
-} from 'firebase/firestore';
+} from '../supabase';
+import { getUserAge, isAlcoholItem } from '../utils/ageHelper';
+import { isEventExpired, getDefaultFutureEventDate } from '../utils/dateHelper';
+import { fileToBase64 } from '../utils/imageUploadHelper';
+import { ensurePhotosPermission } from '../utils/nativePermissions';
 import {
   ChevronLeft,
   MapPin,
@@ -298,14 +298,16 @@ export const StoreDetailPage: React.FC = () => {
 
   const isStoreStaff = isOwner || isManager || isWorker;
 
-  // Presence Heartbeat: If store owner or worker has this shop page open on their phone, it is kept online!
+  // Presence Heartbeat: If store owner or worker has this shop page open on their phone, keep it online (5-min interval to preserve Firestore daily write quota)
   useEffect(() => {
     if (!store?.id || !isStoreStaff) return;
 
     updateStorePresence(store.id, true);
     const interval = setInterval(() => {
-      updateStorePresence(store.id, true);
-    }, 30000);
+      if (typeof document === 'undefined' || document.visibilityState === 'visible') {
+        updateStorePresence(store.id, true);
+      }
+    }, 5 * 60 * 1000);
 
     return () => clearInterval(interval);
   }, [store?.id, isStoreStaff]);

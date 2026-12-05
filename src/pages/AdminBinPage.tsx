@@ -4,8 +4,8 @@ import {
   onSnapshot,
   query,
   orderBy,
-} from 'firebase/firestore';
-import { db } from '../firebase';
+  db,
+} from '../supabase';
 import { useApp } from '../context/AppContext';
 import { BinnedItem } from '../types';
 import {

@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
-import { db } from '../firebase';
-import { collection, query, where, onSnapshot, doc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { db, collection, query, where, onSnapshot, doc, updateDoc, serverTimestamp } from '../supabase';
 import { calculateAgeFromSAID } from '../utils/ageHelper';
 import { WalletDoc } from '../types';
 import {

@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { MailCheck, RefreshCw, Send, LogOut, CheckCircle2, AlertCircle } from 'lucide-react';
-import { signOut } from 'firebase/auth';
-import { auth } from '../firebase';
+import { signOut, auth } from '../supabase';
 import { useApp } from '../context/AppContext';
 import {
   sendFirebaseVerificationLink,

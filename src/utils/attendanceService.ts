@@ -1,6 +1,5 @@
 import { Ticket, AttendanceStatus, AttendanceLog } from '../types';
-import { db } from '../firebase';
-import { doc, setDoc } from 'firebase/firestore';
+import { db, doc, setDoc } from '../supabase';
 
 import { isTicketPaid } from './ticketStatus';
 

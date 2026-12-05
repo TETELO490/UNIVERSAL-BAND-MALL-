@@ -1,5 +1,4 @@
-import { collection, query, where, getDocs, doc, getDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { collection, query, where, getDocs, doc, getDoc, db } from '../supabase';
 
 export interface VerifiedCustomerProfile {
   id: string;

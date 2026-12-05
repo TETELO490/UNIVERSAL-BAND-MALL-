@@ -26,8 +26,7 @@ import {
   MultiLockConfig,
 } from '../../utils/multiLockSecurity';
 import { PatternGrid } from '../security/PatternGrid';
-import { db } from '../../firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { db, doc, getDoc } from '../../supabase';
 
 interface AccountSecurityVerificationProps {
   pendingUser: UserProfile;

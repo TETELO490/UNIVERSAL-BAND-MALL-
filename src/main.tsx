@@ -72,8 +72,14 @@ function sanitizeCorruptLocalStorage() {
 // Run lightweight storage sanitization immediately before first mount so corrupt cache never crashes launch
 sanitizeCorruptLocalStorage();
 
-// Clean up any stale service workers in dev/preview or native Capacitor APK environment
-if (typeof window !== 'undefined' && (import.meta.env.DEV || Capacitor.isNativePlatform())) {
+// Clean up any stale service workers in dev, preview hosts, iframe, or native Capacitor APK environment
+if (
+  typeof window !== 'undefined' &&
+  (import.meta.env.DEV ||
+    Capacitor.isNativePlatform() ||
+    window.self !== window.top ||
+    window.location.hostname.includes('run.app'))
+) {
   clearServiceWorkersAndCaches();
 }
 

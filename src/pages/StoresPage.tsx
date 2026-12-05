@@ -1,8 +1,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { useApp } from '../context/AppContext';
 import { Store, EventItem, MenuItemDoc } from '../types';
-import { db } from '../firebase';
-import { collection, onSnapshot } from 'firebase/firestore';
+import { db, collection, onSnapshot } from '../supabase';
 import {
   Search,
   X,
@@ -264,7 +263,7 @@ export const StoresPage: React.FC = () => {
     if (authGateTarget) {
       setPendingCheckoutTarget(authGateTarget);
     }
-    navigateTo('/register');
+    navigateTo('/login');
   };
 
   const handleProceedToLogin = () => {
@@ -799,29 +798,21 @@ export const StoresPage: React.FC = () => {
 
             <div>
               <h3 className="text-lg font-black text-white tracking-tight">
-                Create an account to continue
+                Log in to continue
               </h3>
               <p className="text-xs text-gray-300 mt-1.5 leading-relaxed">
-                You can browse discovery freely, but you must have an account to {authGateActionText}.
+                You can browse discovery freely, please log in to {authGateActionText}.
               </p>
             </div>
 
             <div className="space-y-2 pt-2">
               <button
                 type="button"
-                onClick={handleProceedToRegister}
+                onClick={handleProceedToLogin}
                 className="w-full py-3 bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs rounded-2xl shadow-xl transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
               >
-                <span>Create New Account</span>
+                <span>Log In</span>
                 <ArrowRight className="w-4 h-4 stroke-[3]" />
-              </button>
-
-              <button
-                type="button"
-                onClick={handleProceedToLogin}
-                className="w-full py-2.5 bg-white/5 hover:bg-white/10 text-gray-300 hover:text-white font-bold text-xs rounded-xl border border-white/10 transition cursor-pointer"
-              >
-                Already have an account? Log In
               </button>
 
               <button

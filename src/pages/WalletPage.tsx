@@ -11,8 +11,7 @@ import {
   PieChart,
   User,
 } from 'lucide-react';
-import { doc, runTransaction } from 'firebase/firestore';
-import { db } from '../firebase';
+import { doc, runTransaction, db } from '../supabase';
 import confetti from 'canvas-confetti';
 
 export const WalletPage: React.FC = () => {

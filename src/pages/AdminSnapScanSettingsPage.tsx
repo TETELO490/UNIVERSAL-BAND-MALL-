@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { doc, getDoc, setDoc } from 'firebase/firestore';
+import { doc, getDoc, setDoc, db } from '../supabase';
 import {
   ArrowLeft,
   Eye,
@@ -12,7 +12,6 @@ import {
   CheckCircle2,
   Receipt,
 } from 'lucide-react';
-import { db } from '../firebase';
 import { useApp } from '../context/AppContext';
 import { setCachedPublicSnapCode } from '../utils/snapscanHelper';
 
@@ -38,10 +37,12 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
   const [pinError, setPinError] = useState<string | null>(null);
   const [savingPin, setSavingPin] = useState(false);
 
-  // SnapScan keys state (empty by default, never hardcoded)
+  // SnapScan keys & mode state
   const [snapCode, setSnapCode] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [webhookAuthKey, setWebhookAuthKey] = useState('');
+  const [mode, setMode] = useState<'demo' | 'live'>('demo');
+  const [qrImageUrl, setQrImageUrl] = useState('');
 
   // Visibility toggles (masked as dots by default)
   const [showSnapCode, setShowSnapCode] = useState(false);
@@ -88,6 +89,8 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
         setSnapCode(String(data?.snapCode || ''));
         setApiKey(String(data?.apiKey || ''));
         setWebhookAuthKey(String(data?.webhookAuthKey || ''));
+        setMode(data?.mode === 'live' ? 'live' : 'demo');
+        setQrImageUrl(String(data?.qrImageUrl || ''));
       }
     } catch (e: any) {
       setSaveError('Failed to load saved keys from admin_config. Check admin sign-in.');
@@ -169,24 +172,27 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
     try {
       const nowIso = new Date().toISOString();
 
-      // 1. Store all private keys in admin-only `admin_config/snapscan`
+      // 1. Store all private keys + mode + QR image in admin-only `admin_config/snapscan`
       await setDoc(
         doc(db, 'admin_config', 'snapscan'),
         {
           snapCode: cleanSnapCode,
           apiKey: cleanApiKey,
           webhookAuthKey: cleanWebhookKey,
+          mode,
+          qrImageUrl: qrImageUrl.trim(),
           updatedAt: nowIso,
         },
         { merge: true }
       );
 
-      // 2. Store ONLY the public SnapCode in `app_settings/snapscan_public`
-      // so the customer PAY button can build the SnapLink without ever reading private keys.
+      // 2. Store ONLY the public SnapCode, mode, and optional QR image in `app_settings/snapscan_public`
       await setDoc(
         doc(db, 'app_settings', 'snapscan_public'),
         {
           snapCode: cleanSnapCode,
+          mode,
+          qrImageUrl: qrImageUrl.trim(),
           updatedAt: nowIso,
         },
         { merge: true }
@@ -330,6 +336,48 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
               </div>
             ) : (
               <>
+                {/* One-Tap Mode Toggle: Manual / Demo Mode vs Live SnapScan Mode */}
+                <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-2">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-black text-gray-300 uppercase tracking-wider">
+                      SnapScan Mode
+                    </span>
+                    <span
+                      className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase ${
+                        mode === 'live'
+                          ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
+                          : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                      }`}
+                    >
+                      {mode === 'live' ? 'Live SnapScan Mode' : 'Manual / Demo Mode'}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMode('demo')}
+                      className={`min-h-[40px] rounded-lg text-xs font-black transition cursor-pointer ${
+                        mode === 'demo'
+                          ? 'bg-amber-400 text-black'
+                          : 'bg-white/5 text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      Manual / Demo Mode
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setMode('live')}
+                      className={`min-h-[40px] rounded-lg text-xs font-black transition cursor-pointer ${
+                        mode === 'live'
+                          ? 'bg-emerald-400 text-black'
+                          : 'bg-white/5 text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      Live SnapScan Mode
+                    </button>
+                  </div>
+                </div>
+
                 {/* 1. Online Merchant ID / SnapCode */}
                 <div>
                   <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-1.5">
@@ -403,6 +451,45 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
                       {showWebhookKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
                     </button>
                   </div>
+                </div>
+
+                {/* 4. SnapScan QR Code Image (Optional) */}
+                <div>
+                  <label className="block text-[11px] font-bold text-gray-300 uppercase tracking-wider mb-1.5">
+                    SnapScan QR Code Image (Optional)
+                  </label>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0];
+                      if (!file) return;
+                      const reader = new FileReader();
+                      reader.onload = () => {
+                        if (typeof reader.result === 'string') {
+                          setQrImageUrl(reader.result);
+                        }
+                      };
+                      reader.readAsDataURL(file);
+                    }}
+                    className="w-full text-xs text-gray-300 file:mr-3 file:py-2 file:px-3 file:rounded-lg file:border-0 file:text-xs file:font-bold file:bg-[#FACC15] file:text-black hover:file:bg-yellow-400 cursor-pointer"
+                  />
+                  {qrImageUrl && (
+                    <div className="mt-2 flex items-center gap-3 bg-black/40 p-2 rounded-xl border border-white/10">
+                      <img
+                        src={qrImageUrl}
+                        alt="SnapScan QR"
+                        className="w-12 h-12 rounded-lg object-contain bg-white p-1"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setQrImageUrl('')}
+                        className="text-[11px] font-bold text-red-400 hover:text-red-300 cursor-pointer"
+                      >
+                        Remove QR Image
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {saveError && (

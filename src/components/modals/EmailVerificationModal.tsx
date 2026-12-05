@@ -14,7 +14,7 @@ import {
   sendFirebaseVerificationLink,
   checkFirebaseEmailVerified,
 } from '../../utils/emailVerificationService';
-import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../../firebase';
+import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../../supabase';
 
 interface EmailVerificationModalProps {
   email: string;

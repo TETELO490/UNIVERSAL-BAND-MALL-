@@ -65,8 +65,8 @@ export default defineConfig(() => {
             if (id.includes('node_modules/react/') || id.includes('node_modules/react-dom/')) {
               return 'vendor-react';
             }
-            if (id.includes('node_modules/firebase/')) {
-              return 'vendor-firebase';
+            if (id.includes('node_modules/@supabase/')) {
+              return 'vendor-supabase';
             }
             if (id.includes('node_modules/leaflet/')) {
               return 'vendor-leaflet';

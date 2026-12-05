@@ -559,7 +559,6 @@ export interface StoreWorker {
   email: string;
   phone: string;
   role: 'Worker' | 'Manager' | 'Staff';
-  passwordHint?: string;
   createdBy: string;
   createdAt: string;
   lastActiveAt?: string;
