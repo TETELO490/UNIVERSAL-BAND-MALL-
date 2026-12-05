@@ -21,7 +21,7 @@ import {
 import confetti from 'canvas-confetti';
 import { fileToBase64 } from '../../utils/imageUploadHelper';
 import { generateStoreSignboard } from '../../utils/signboardGenerator';
-import { formatGeolocationError, isBannedLocation } from '../../utils/gpsHelper';
+import { formatGeolocationError, isBannedLocation, isValidCoordinatePair } from '../../utils/gpsHelper';
 import { ensureLocationPermission, ensurePhotosPermission } from '../../utils/nativePermissions';
 
 const CATEGORIES = [
@@ -86,23 +86,48 @@ export const StoreManagerModal: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  // Vendor Location Grabber GPS state
-  const [vendorLat, setVendorLat] = useState<number>(-25.1703);
-  const [vendorLng, setVendorLng] = useState<number>(29.5252);
+  // Vendor Location Grabber GPS state (null until real GPS or map click sets it — never fake Polokwane)
+  const [vendorLat, setVendorLat] = useState<number | null>(null);
+  const [vendorLng, setVendorLng] = useState<number | null>(null);
+  const [isLocatingShop, setIsLocatingShop] = useState<boolean>(false);
+  const [shopGpsStatus, setShopGpsStatus] = useState<string>('');
+  const [shopGpsLocked, setShopGpsLocked] = useState<boolean>(false);
+  const [isShopMapReady, setIsShopMapReady] = useState<boolean>(false);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
+  const shopWatchIdRef = useRef<number | null>(null);
+  const shopTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopShopWatch = () => {
+    if (shopWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(shopWatchIdRef.current);
+      shopWatchIdRef.current = null;
+    }
+    if (shopTimeoutRef.current) {
+      clearTimeout(shopTimeoutRef.current);
+      shopTimeoutRef.current = null;
+    }
+  };
 
   // Populate when opening modal or editing store
   useEffect(() => {
+    if (!isVisible) return;
+
     if (editingStore) {
       setName(editingStore.name || '');
       setCategory(editingStore.category || CATEGORIES[0]);
       setLocation(editingStore.location || 'Central Hub');
       setDescription(editingStore.description || '');
-      setVendorLat(editingStore.lat || -25.1703);
-      setVendorLng(editingStore.lng || 29.5252);
-      // Load current store image
+      const hasSavedCoords = isValidCoordinatePair(editingStore.lat, editingStore.lng);
+      setVendorLat(hasSavedCoords ? (editingStore.lat as number) : null);
+      setVendorLng(hasSavedCoords ? (editingStore.lng as number) : null);
+      setShopGpsLocked(hasSavedCoords);
+      setShopGpsStatus(
+        hasSavedCoords
+          ? `Saved Shop GPS (${(editingStore.lat as number).toFixed(5)}, ${(editingStore.lng as number).toFixed(5)})`
+          : 'Tap "Use My Location" at your shop to register accurate GPS.'
+      );
       const currentImg = editingStore.imageUrl || '';
       setUploadedImage(currentImg);
       setImagePreview(currentImg);
@@ -112,32 +137,41 @@ export const StoreManagerModal: React.FC = () => {
     } else {
       setName('');
       setCategory(CATEGORIES[0]);
-      setLocation('Central Hub');
+      setLocation('');
       setDescription('');
-      setVendorLat(-25.1703);
-      setVendorLng(29.5252);
+      setVendorLat(null);
+      setVendorLng(null);
+      setShopGpsLocked(false);
+      setShopGpsStatus('Tap "Use My Location" at your shop to register exact GPS coordinates.');
       setUploadedImage('');
       setImagePreview('');
       setImageFileName('');
       setApply3DSignboard(false);
       setSignboardImage('');
     }
+    setIsLocatingShop(false);
     setConfirmDelete(false);
     setErrorMessage(null);
+    return () => stopShopWatch();
   }, [editingStore, isVisible]);
 
   // Leaflet map setup for Vendor Location Pin Grabber
   useEffect(() => {
-    if (!isVisible) return;
+    if (!isVisible) {
+      setIsShopMapReady(false);
+      return;
+    }
 
     const timer = setTimeout(() => {
       if (mapContainerRef.current && !mapRef.current) {
-        const startLat = editingStore?.lat || vendorLat || -25.1703;
-        const startLng = editingStore?.lng || vendorLng || 29.5252;
+        const hasSaved = isValidCoordinatePair(editingStore?.lat, editingStore?.lng);
+        const startCenter: [number, number] = hasSaved
+          ? [editingStore!.lat as number, editingStore!.lng as number]
+          : [-25.5, 28.5];
 
         const map = L.map(mapContainerRef.current, {
-          center: [startLat, startLng],
-          zoom: 15,
+          center: startCenter,
+          zoom: hasSaved ? 17 : 5,
         });
 
         L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
@@ -145,35 +179,17 @@ export const StoreManagerModal: React.FC = () => {
           attribution: '© OpenStreetMap',
         }).addTo(map);
 
-        const shopIcon = L.divIcon({
-          className: 'vendor-shop-pin',
-          html: `<div style="background-color: black; color: white; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 14px rgba(0,0,0,0.5); border: 3px solid white; font-size: 18px; transform: translate(-50%, -50%); cursor: grab;">🏪</div>`,
-          iconSize: [38, 38],
-          iconAnchor: [19, 19],
-        });
-
-        const marker = L.marker([startLat, startLng], {
-          draggable: true,
-          icon: shopIcon,
-          title: 'Drag to exact shop location',
-        }).addTo(map);
-
-        markerRef.current = marker;
         mapRef.current = map;
-
-        marker.on('dragend', (e) => {
-          const p = e.target.getLatLng();
-          setVendorLat(p.lat);
-          setVendorLng(p.lng);
-        });
+        setIsShopMapReady(true);
 
         map.on('click', (e) => {
-          marker.setLatLng(e.latlng);
           setVendorLat(e.latlng.lat);
           setVendorLng(e.latlng.lng);
+          setShopGpsLocked(true);
+          setShopGpsStatus(`Pin placed on map (${e.latlng.lat.toFixed(5)}, ${e.latlng.lng.toFixed(5)})`);
         });
       }
-    }, 120);
+    }, 100);
 
     return () => {
       clearTimeout(timer);
@@ -182,42 +198,152 @@ export const StoreManagerModal: React.FC = () => {
         mapRef.current = null;
         markerRef.current = null;
       }
+      setIsShopMapReady(false);
     };
   }, [isVisible, editingStore]);
 
-  // Capture Real GPS - Stand at Shop
+  // Keep shop marker synced ONLY when real coordinates exist (no fake Polokwane marker)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isVisible || !isShopMapReady || !map) return;
+
+    if (!isValidCoordinatePair(vendorLat, vendorLng)) {
+      if (markerRef.current) {
+        markerRef.current.remove();
+        markerRef.current = null;
+      }
+      return;
+    }
+
+    const lat = vendorLat as number;
+    const lng = vendorLng as number;
+
+    if (!markerRef.current) {
+      const shopIcon = L.divIcon({
+        className: 'vendor-shop-pin',
+        html: `<div style="background-color: #D32F2F; color: white; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 14px rgba(0,0,0,0.5); border: 3px solid white; font-size: 18px; transform: translate(-50%, -50%); cursor: grab;">🏪</div>`,
+        iconSize: [38, 38],
+        iconAnchor: [19, 19],
+      });
+
+      const marker = L.marker([lat, lng], {
+        draggable: true,
+        icon: shopIcon,
+        title: 'Drag to exact shop location',
+      }).addTo(map);
+
+      marker.on('dragend', (e) => {
+        const p = e.target.getLatLng();
+        setVendorLat(p.lat);
+        setVendorLng(p.lng);
+        setShopGpsLocked(true);
+        setShopGpsStatus(`Pin placed on map (${p.lat.toFixed(5)}, ${p.lng.toFixed(5)})`);
+      });
+
+      markerRef.current = marker;
+      map.setView([lat, lng], 17);
+    } else {
+      markerRef.current.setLatLng([lat, lng]);
+    }
+  }, [isVisible, isShopMapReady, vendorLat, vendorLng]);
+
+  // Capture Real High-Accuracy GPS - Stand at Shop
   const getMyLocation = async () => {
     setErrorMessage(null);
+    stopShopWatch();
+    setIsLocatingShop(true);
+    setShopGpsStatus('Checking GPS permission...');
+
     const perm = await ensureLocationPermission();
     if (!perm.granted) {
+      setIsLocatingShop(false);
+      setShopGpsStatus('');
       setErrorMessage(perm.message || 'Location permission is required to grab shop coordinates.');
       return;
     }
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
+      setIsLocatingShop(false);
+      setShopGpsStatus('');
       setErrorMessage('GPS is not supported on this device/browser');
       return;
     }
 
-    navigator.geolocation.getCurrentPosition(
+    setShopGpsStatus('Locking shop GPS satellites... stay still for accurate fix');
+    let bestFix: { lat: number; lng: number; accuracy: number } | null = null;
+
+    const commitShopLocation = async (lat: number, lng: number, accuracy: number) => {
+      stopShopWatch();
+      setVendorLat(lat);
+      setVendorLng(lng);
+      setShopGpsLocked(true);
+      setIsLocatingShop(false);
+      setShopGpsStatus(`✅ Shop GPS locked (±${Math.round(accuracy)}m) • ${lat.toFixed(5)}, ${lng.toFixed(5)}`);
+
+      if (mapRef.current && markerRef.current) {
+        mapRef.current.setView([lat, lng], 18);
+        markerRef.current.setLatLng([lat, lng]);
+      }
+
+      if (!location.trim() || location.trim() === 'Central Hub' || location.trim() === 'Central Venue') {
+        try {
+          const rev = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+            { headers: { Accept: 'application/json' } }
+          );
+          if (rev.ok) {
+            const data = await rev.json();
+            if (data?.display_name) {
+              const shortAddr = data.display_name.split(',').slice(0, 3).join(',').trim();
+              if (shortAddr) setLocation(shortAddr);
+            }
+          }
+        } catch {}
+      }
+    };
+
+    shopTimeoutRef.current = setTimeout(() => {
+      if (bestFix) {
+        void commitShopLocation(bestFix.lat, bestFix.lng, bestFix.accuracy);
+      } else {
+        stopShopWatch();
+        setIsLocatingShop(false);
+        setShopGpsStatus('GPS timed out — tap "Use My Location" outside or tap the map.');
+      }
+    }, 10000);
+
+    shopWatchIdRef.current = navigator.geolocation.watchPosition(
       (pos) => {
         const latitude = pos.coords.latitude;
         const longitude = pos.coords.longitude;
+        const accuracy = pos.coords.accuracy;
 
         if (isBannedLocation(latitude, longitude)) {
-          setErrorMessage('❌ Fake location blocked (-25.3273, 28.9422 Gemsbokspruit) - Please stand outside at your shop.');
+          stopShopWatch();
+          setIsLocatingShop(false);
+          setErrorMessage('❌ Fake location blocked (-25.3273, 28.9422) - Please stand outside at your shop.');
           return;
         }
 
-        setVendorLat(latitude);
-        setVendorLng(longitude);
+        if (!bestFix || accuracy < bestFix.accuracy) {
+          bestFix = { lat: latitude, lng: longitude, accuracy };
+          setVendorLat(latitude);
+          setVendorLng(longitude);
+          if (mapRef.current && markerRef.current) {
+            mapRef.current.setView([latitude, longitude], 17);
+            markerRef.current.setLatLng([latitude, longitude]);
+          }
+        }
 
-        if (mapRef.current && markerRef.current) {
-          mapRef.current.setView([latitude, longitude], 18);
-          markerRef.current.setLatLng([latitude, longitude]);
+        setShopGpsStatus(`Refining shop GPS (±${Math.round(accuracy)}m)...`);
+
+        if (accuracy <= 25) {
+          void commitShopLocation(latitude, longitude, accuracy);
         }
       },
       (err) => {
+        stopShopWatch();
+        setIsLocatingShop(false);
         const friendlyMsg = formatGeolocationError(err);
         console.warn('GPS shop location notice:', friendlyMsg);
         setErrorMessage(friendlyMsg);
@@ -325,13 +451,20 @@ export const StoreManagerModal: React.FC = () => {
       return;
     }
 
+    if (!shopGpsLocked || !isValidCoordinatePair(vendorLat, vendorLng)) {
+      setErrorMessage('Please tap "Use My Current Location" or tap the exact shop spot on the map so drivers know where the shop is.');
+      return;
+    }
+
     setIsSaving(true);
     setErrorMessage(null);
 
     // Final image is the user's uploaded base64 (or with 3D signboard if enabled)
     const finalImage = (apply3DSignboard && signboardImage) ? signboardImage : uploadedImage;
 
-    const googleMapsUrl = `https://www.google.com/maps?q=${vendorLat},${vendorLng}`;
+    const finalLat = vendorLat as number;
+    const finalLng = vendorLng as number;
+    const googleMapsUrl = `https://www.google.com/maps?q=${finalLat},${finalLng}`;
 
     try {
       if (editingStore) {
@@ -342,8 +475,8 @@ export const StoreManagerModal: React.FC = () => {
           imageUrl: finalImage,
           originalImageUrl: uploadedImage,
           description: description.trim(),
-          lat: vendorLat,
-          lng: vendorLng,
+          lat: finalLat,
+          lng: finalLng,
           googleMapsUrl,
         });
       } else {
@@ -354,8 +487,8 @@ export const StoreManagerModal: React.FC = () => {
           imageUrl: finalImage,
           originalImageUrl: uploadedImage,
           description: description.trim(),
-          lat: vendorLat,
-          lng: vendorLng,
+          lat: finalLat,
+          lng: finalLng,
           googleMapsUrl,
         });
       }
@@ -412,16 +545,6 @@ export const StoreManagerModal: React.FC = () => {
             </div>
           </div>
           <div className="flex items-center gap-2">
-            <a
-              href="/vendor-location-manager.html"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-bold text-white flex items-center gap-1.5 border border-white/20 transition-all"
-              title="Open Vendor Location Manager"
-            >
-              <MapPin className="w-3.5 h-3.5 text-[#FACC15]" />
-              <span className="hidden sm:inline">Location Manager</span>
-            </a>
             <button
               type="button"
               onClick={handleClose}
@@ -598,7 +721,7 @@ export const StoreManagerModal: React.FC = () => {
                 type="text"
                 value={location}
                 onChange={(e) => setLocation(e.target.value)}
-                placeholder="e.g. Marbi Hall, Polokwane"
+                placeholder="e.g. Main Street, Shop 4"
                 className="w-full bg-[#1C1C1C] border border-white/15 rounded-xl px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] text-xs"
               />
             </div>
@@ -617,40 +740,64 @@ export const StoreManagerModal: React.FC = () => {
           </div>
 
           {/* 5. VENDOR LOCATION GRABBER (MAP & GPS BUTTON) */}
-          <div className="bg-[#181818] border border-white/10 rounded-xl p-3 space-y-2.5">
-            <div className="flex items-center justify-between">
+          <div className={`border rounded-xl p-3 space-y-2.5 ${shopGpsLocked ? 'bg-emerald-950/20 border-emerald-500/40' : 'bg-[#181818] border-[#FACC15]/40'}`}>
+            <div className="flex items-center justify-between gap-2">
               <label className="text-xs font-black text-white flex items-center gap-1.5">
                 <MapPin className="w-4 h-4 text-[#FACC15]" />
-                <span>📍 Grab Vendor Location (Stand at Shop)</span>
+                <span>Shop Map Location (Required)</span>
               </label>
-              <span className="text-[10px] text-gray-400 font-semibold">
-                Lat: {vendorLat.toFixed(4)}, Lng: {vendorLng.toFixed(4)}
+              <span className="text-[10px] text-gray-300 font-mono font-semibold">
+                {isValidCoordinatePair(vendorLat, vendorLng)
+                  ? `${(vendorLat as number).toFixed(5)}, ${(vendorLng as number).toFixed(5)}`
+                  : 'GPS not set yet'}
               </span>
             </div>
 
             <button
               type="button"
               onClick={getMyLocation}
-              className="w-full py-2.5 px-3 bg-black hover:bg-gray-900 active:scale-98 text-white font-black text-xs rounded-xl shadow-md border border-white/20 transition flex items-center justify-center gap-2 cursor-pointer"
+              disabled={isLocatingShop}
+              className="w-full py-2.5 px-3 bg-black hover:bg-gray-900 active:scale-98 text-white font-black text-xs rounded-xl shadow-md border border-white/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
             >
-              <Navigation className="w-4 h-4 text-[#FACC15]" />
-              <span>📍 Use My Current Location (Stand at Shop)</span>
+              {isLocatingShop ? (
+                <>
+                  <RefreshCw className="w-4 h-4 text-[#FACC15] animate-spin" />
+                  <span>Grabbing Accurate Shop GPS...</span>
+                </>
+              ) : (
+                <>
+                  <Navigation className="w-4 h-4 text-[#FACC15]" />
+                  <span>📍 Use My Location (Register Shop on Map)</span>
+                </>
+              )}
             </button>
+
+            {shopGpsStatus && (
+              <div className={`text-[11px] font-bold px-2.5 py-1.5 rounded-lg border ${
+                shopGpsLocked
+                  ? 'bg-emerald-950/50 border-emerald-500/30 text-emerald-300'
+                  : 'bg-amber-950/50 border-amber-500/30 text-amber-200'
+              }`}>
+                {shopGpsStatus}
+              </div>
+            )}
 
             {/* Interactive Leaflet Map for Shop Pin */}
             <div ref={mapContainerRef} className="w-full h-44 rounded-xl border border-white/10 overflow-hidden bg-black" />
 
             <div className="flex items-center justify-between text-[11px] text-gray-400 pt-1">
-              <span>Drag or click map to set exact shop location.</span>
-              <a
-                href={`https://www.google.com/maps?q=${vendorLat},${vendorLng}`}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[#FACC15] hover:underline font-bold flex items-center gap-1"
-              >
-                <span>Open in Google Maps</span>
-                <ExternalLink className="w-3 h-3" />
-              </a>
+              <span>Tap "Use My Location" or drag the red pin onto the shop.</span>
+              {isValidCoordinatePair(vendorLat, vendorLng) && (
+                <a
+                  href={`https://www.google.com/maps?q=${vendorLat},${vendorLng}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[#FACC15] hover:underline font-bold flex items-center gap-1"
+                >
+                  <span>Open in Maps</span>
+                  <ExternalLink className="w-3 h-3" />
+                </a>
+              )}
             </div>
           </div>
 

@@ -80,7 +80,7 @@ export const PromoterDashboardModal: React.FC = () => {
   const isViewingAdmin = Boolean(
     isUserVerifiedAdminSession(currentUser) ||
     (currentUser?.role || '').toLowerCase() === 'admin' ||
-    currentUser?.email === 'tetelophokwane98@gmail.com' ||
+    currentUser?.email === 'admin@universalband.co.za' ||
     (typeof window !== 'undefined' && localStorage.getItem('ub_admin_session') === 'true')
   );
 

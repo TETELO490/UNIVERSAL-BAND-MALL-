@@ -22,7 +22,6 @@ export function getAuthorizedAdminEmails(): string[] {
     .filter(Boolean);
 
   const defaults = [
-    'tetelophokwane98@gmail.com',
     'admin@universalband.co.za',
     'admin@ub.co.za',
   ];

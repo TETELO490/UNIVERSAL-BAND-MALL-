@@ -75,7 +75,7 @@ export const AccountSecurityVerification: React.FC<AccountSecurityVerificationPr
   const isRolePrivileged =
     pendingUser.role === 'Admin' ||
     pendingUser.role === 'Promoter' ||
-    targetEmail.toLowerCase() === 'tetelophokwane98@gmail.com' ||
+    targetEmail.toLowerCase() === 'admin@universalband.co.za' ||
     targetEmail.toLowerCase() === 'admin@universalband.co.za';
 
   // Fetch security settings from Firestore and LocalStorage on mount

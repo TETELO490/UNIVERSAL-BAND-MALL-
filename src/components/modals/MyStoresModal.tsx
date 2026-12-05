@@ -400,7 +400,10 @@ export const MyStoresModal: React.FC = () => {
           <div className="pt-3 mt-3 border-t border-white/10 flex items-center gap-2">
             <button
               type="button"
-              onClick={() => setShowAddForm(true)}
+              onClick={() => {
+                setEditingStore(null);
+                setActiveModal('store-manager');
+              }}
               className="flex-1 bg-[#FACC15] hover:bg-yellow-400 text-black font-black py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow-md shadow-yellow-400/15"
             >
               <Plus className="w-4 h-4 stroke-[3]" />

@@ -23,7 +23,7 @@ export const TymebankSmsModal: React.FC<TymebankSmsModalProps> = ({ isOpen, onCl
   } = useApp();
 
   const [localPayshapNumber, setLocalPayshapNumber] = useState<string>(
-    tymebankPayshapNumber || '0821234567'
+    tymebankPayshapNumber || ''
   );
   const [permissionGranted, setPermissionGranted] = useState<boolean>(() => {
     return localStorage.getItem('tymebank_sms_permission') === 'true';

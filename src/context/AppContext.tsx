@@ -220,11 +220,6 @@ interface AppContextType {
   pendingVerification: { email: string; fullName?: string } | null;
   setPendingVerification: (val: { email: string; fullName?: string } | null) => void;
   loginAsAdminMaster: () => void;
-  loginAdminDirect: (
-    email: string,
-    password: string,
-    mode: 'claim' | 'login'
-  ) => Promise<{ success: boolean; error?: string; needsClaim?: boolean }>;
   sendEmailOtp: (email: string) => Promise<{ success: boolean; otp?: string; error?: string }>;
   resetPasswordWithOtp: (
     email: string,
@@ -245,7 +240,7 @@ interface AppContextType {
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }) => Promise<{ success: boolean; error?: string; redirecting?: boolean }>;
+  }) => Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean }>;
   setAuthRegistrationLock: (locked: boolean) => void;
   signOutUser: () => Promise<void>;
   deleteMyAccount: () => Promise<{ success: boolean; error?: string }>;
@@ -521,7 +516,8 @@ interface AppContextType {
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
-    paymentMethod?: 'wallet' | 'card';
+    paymentMethod?: 'wallet' | 'card' | 'snapscan';
+    walletAmountToDeduct?: number;
     customItems?: CartItem[];
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
@@ -530,6 +526,8 @@ interface AppContextType {
     deliveryFee?: number;
     deliveryLat?: number;
     deliveryLng?: number;
+    storeLat?: number;
+    storeLng?: number;
     gpsAccuracy?: number;
   }) => Promise<{ success: boolean; order?: MallOrder; error?: string }>;
   releaseMallOrderByQr: (
@@ -565,7 +563,8 @@ interface AppContextType {
   eventPreorderEvent: EventItem | null;
   setEventPreorderEvent: (event: EventItem | null) => void;
   openEventFoodPreorder: (event: EventItem) => void;
-  acceptOrder: (orderId: string, driver: { id: string; name: string; phone: string; plate: string; photo?: string }) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
+  acceptOrder: (orderId: string, driver: { id: string; name: string; phone: string; plate: string; photo?: string; lat?: number; lng?: number }) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
+  updateDriverOrderLocation: (orderId: string, coords: { lat: number; lng: number }) => Promise<void>;
   verifyDriverStorePickup: (scannedCodeOrPin: string, storeId?: string) => Promise<{ success: boolean; message: string; order?: MallOrder; driver?: { name: string; photo: string; plate: string } }>;
   confirmStoreHandoverToDriver: (orderId: string) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   verifyCustomerDelivery: (scannedCodeOrPin: string, driverId?: string, gpsCoords?: { lat: number; lng: number }) => Promise<{ success: boolean; message: string; order?: MallOrder; customerVerified?: boolean }>;
@@ -818,7 +817,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // TymeBank PayShap Account ID / Cell Number & LIVE SMS Payment Confirmation Settings
   const [tymebankPayshapNumber, setTymebankPayshapNumber] = useState<string>(() => {
-    return localStorage.getItem('tymebank_payshap_number') || '0821234567';
+    return localStorage.getItem('tymebank_payshap_number') || '';
   });
   const [paymentBankMessage, setPaymentBankMessage] = useState<string>(() => {
     return localStorage.getItem('ub_payment_bank_message') || 'TymeBank';
@@ -1504,7 +1503,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       userName: currentUser?.fullName || currentUser?.name || 'Customer',
       userPhone: currentUser?.phone || '',
       amount: Math.round(amount * 100) / 100,
-      payshapId: tymebankPayshapNumber || '0821234567',
+      payshapId: tymebankPayshapNumber || '',
       payshapReference: payshapReference.trim(),
       status: 'PENDING_PAYMENT' as const,
       createdAt: nowIso,
@@ -1945,7 +1944,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (parsed && parsed.email) {
             const clean = (parsed.email || '').toLowerCase().trim();
             const isAdmin =
-              clean === 'tetelophokwane98@gmail.com' ||
+              clean === 'admin@universalband.co.za' ||
               clean === 'admin@universalband.co.za' ||
               clean === 'admin@ub.co.za' ||
               parsed.role === 'Admin' ||
@@ -2016,6 +2015,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   });
 
   const [pendingAdminAuthUser, setPendingAdminAuthUser] = useState<UserProfile | null>(null);
+  const adminSecurityPendingRef = useRef<boolean>(false);
+  useEffect(() => {
+    adminSecurityPendingRef.current = Boolean(pendingAdminAuthUser) || isAdminSecurityModalOpen;
+  }, [pendingAdminAuthUser, isAdminSecurityModalOpen]);
 
   // Enforce strict per-user cache isolation whenever authenticated user ID changes on this device
   const prevIsolatedUserIdRef = useRef<string>(currentUser?.id || 'guest_user');
@@ -2359,9 +2362,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ? 'Admin'
                 : (existingData?.role && existingData.role !== 'Customer' ? existingData.role : 'Customer'));
 
-          const initialBal = typeof existingData?.walletBalance === 'number'
+          let initialBal = typeof existingData?.walletBalance === 'number'
             ? existingData.walletBalance
             : 0;
+          try {
+            const wSnap = await getDoc(doc(db, 'wallets', u.uid));
+            if (wSnap.exists() && typeof wSnap.data()?.balance === 'number') {
+              initialBal = wSnap.data().balance;
+            } else if ((userRole === 'Admin' || isEmailAdmin(cleanEmail)) && initialBal === 0) {
+              const adminWSnap = await getDoc(doc(db, 'wallets', 'user_admin'));
+              if (adminWSnap.exists() && typeof adminWSnap.data()?.balance === 'number' && adminWSnap.data().balance > 0) {
+                initialBal = adminWSnap.data().balance;
+              }
+            }
+          } catch {}
           const createdAtIso = existingData?.createdAt || new Date().toISOString();
 
           const custQrId = resolveCustomerQrId(u.uid, existingData?.customerQrId);
@@ -2427,7 +2441,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (cleanEmail) {
               localStorage.setItem('ub_admin_email', cleanEmail);
             }
-            setPendingAdminAuthUser({ ...gProfile, role: 'Admin' });
+            localStorage.setItem('wallet_balance', String(initialBal));
+            if (cleanEmail) {
+              localStorage.setItem(`ub_wallet_balance_${cleanEmail}`, String(initialBal));
+            }
+            adminSecurityPendingRef.current = true;
+            setPendingAdminAuthUser({ ...gProfile, role: 'Admin', walletBalance: initialBal });
             setIsAdminSecurityModalOpen(true);
             return;
           }
@@ -2518,7 +2537,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       idVerified: false,
       verificationStatus: 'none',
       dateOfBirth: null,
-      age: INITIAL_USER.age || 28,
+      age: INITIAL_USER.age || 0,
       canBuyAlcohol: false,
     };
   });
@@ -5105,22 +5124,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const handleAdminSecuritySuccess = () => {
-    const curBal = Number(localStorage.getItem('wallet_balance') || 0);
+    const curBal =
+      typeof pendingAdminAuthUser?.walletBalance === 'number'
+        ? pendingAdminAuthUser.walletBalance
+        : Number(localStorage.getItem('wallet_balance') || 0);
     localStorage.setItem('wallet_balance', String(curBal));
     localStorage.setItem('ub_admin_session', 'true');
     sessionStorage.setItem('ub_admin_5locks_passed', 'true');
     sessionStorage.setItem('ub_app_active', 'true');
 
-    const adminUser: UserProfile = pendingAdminAuthUser || {
-      ...currentUser,
+    const adminUser: UserProfile = {
+      ...(pendingAdminAuthUser || currentUser),
       role: 'Admin',
       walletBalance: curBal,
       assignedStoreId: '',
       assignedStoreName: '',
       isRegistered: true,
+      emailVerified: true,
     };
-    adminUser.role = 'Admin';
-    adminUser.isRegistered = true;
+    if (adminUser.email) {
+      localStorage.setItem(`ub_wallet_balance_${adminUser.email.toLowerCase().trim()}`, String(curBal));
+      localStorage.setItem('ub_admin_email', adminUser.email.toLowerCase().trim());
+    }
+    adminSecurityPendingRef.current = false;
+    setPendingAdminAuthUser(null);
     setCurrentUser(adminUser);
     localStorage.setItem('ub_user_profile', JSON.stringify(adminUser));
     localStorage.setItem('ub_has_registered', 'true');
@@ -5129,6 +5156,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       balance: curBal,
     }));
     setIsAdminSecurityModalOpen(false);
+    setWelcomeMessage(`Welcome back, ${adminUser.name}! All 5 security locks verified.`);
     let pendingRoute = '';
     try {
       pendingRoute = sessionStorage.getItem('ub_pending_admin_route') || '';
@@ -5832,7 +5860,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isAdmin = isEmailAdmin(email) || isDocAdmin;
         if (isAdmin && email) {
           if (localStorage.getItem('ub_admin_session') !== 'true') {
-            if (isSupabaseOAuthCallbackPending()) {
+            if (isSupabaseOAuthCallbackPending() || adminSecurityPendingRef.current) {
               return;
             }
             await signOut(auth).catch(() => {});
@@ -5872,7 +5900,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const fallbackName =
-          email === 'tetelophokwane98@gmail.com'
+          email === 'admin@universalband.co.za'
             ? 'Tetelo Phokwane'
             : (isAdmin ? 'System Admin' : (email ? email.split('@')[0] : 'User'));
 
@@ -5883,7 +5911,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ? userDocData.name
                 : (user.displayName || fallbackName));
 
-        const balance = typeof userDocData?.walletBalance === 'number' ? userDocData.walletBalance : 0;
+        let balance = typeof userDocData?.walletBalance === 'number' ? userDocData.walletBalance : 0;
+        try {
+          const wSnap = await getDoc(doc(db, 'wallets', user.uid));
+          if (wSnap.exists() && typeof wSnap.data()?.balance === 'number') {
+            balance = wSnap.data().balance;
+          } else if (isAdmin && balance === 0) {
+            const adminWSnap = await getDoc(doc(db, 'wallets', 'user_admin'));
+            if (adminWSnap.exists() && typeof adminWSnap.data()?.balance === 'number' && adminWSnap.data().balance > 0) {
+              balance = adminWSnap.data().balance;
+            }
+          }
+        } catch {}
         const resolvedCustomerQrId = resolveCustomerQrId(user.uid, userDocData?.customerQrId);
 
         if (uDoc.exists() && resolvedCustomerQrId && !userDocData?.customerQrId) {
@@ -6249,7 +6288,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
         }
 
-        // Load wallet balance from Firestore
+        // Load wallet balance from Supabase wallets & users tables
         let walletBal = 0;
         try {
           const wDoc = await getDoc(doc(db, 'wallets', res.user.uid));
@@ -6258,8 +6297,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           } else if (typeof userDocData?.walletBalance === 'number') {
             walletBal = userDocData.walletBalance;
           }
+          if (isAdmin && walletBal === 0) {
+            const adminWDoc = await getDoc(doc(db, 'wallets', 'user_admin'));
+            if (adminWDoc.exists() && typeof adminWDoc.data()?.balance === 'number' && adminWDoc.data().balance > 0) {
+              walletBal = adminWDoc.data().balance;
+            } else {
+              const adminUDoc = await getDoc(doc(db, 'users', 'user_admin'));
+              if (adminUDoc.exists() && typeof adminUDoc.data()?.walletBalance === 'number' && adminUDoc.data().walletBalance > 0) {
+                walletBal = adminUDoc.data().walletBalance;
+              }
+            }
+          }
         } catch (wErr) {
-          console.warn('Firestore wallet fetch notice:', wErr);
+          console.warn('Supabase wallet fetch notice:', wErr);
         }
 
         const isKnownPromoter = INITIAL_PROMOTERS.some(
@@ -6270,7 +6320,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : (userDocData?.role === 'Promoter' || isKnownPromoter ? 'Promoter' : (userDocData?.role || 'Customer'));
 
         const fallbackAdminName =
-          targetEmail.toLowerCase().trim() === 'tetelophokwane98@gmail.com'
+          targetEmail.toLowerCase().trim() === 'admin@universalband.co.za'
             ? 'Tetelo Phokwane'
             : (targetEmail.toLowerCase().trim() === 'admin@universalband.co.za' ? 'System Admin' : 'System Admin');
 
@@ -6331,21 +6381,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
 
         if (isAdmin) {
-          localStorage.setItem('ub_admin_session', 'true');
-          sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+          localStorage.removeItem('ub_admin_session');
+          sessionStorage.removeItem('ub_admin_5locks_passed');
           localStorage.setItem('ub_admin_email', targetEmail.toLowerCase().trim());
           localStorage.setItem('wallet_balance', String(walletBal));
-          localStorage.setItem(`ub_wallet_balance_${targetEmail}`, String(walletBal));
-          localStorage.setItem('ub_user_profile', JSON.stringify(loggedInUser));
-          localStorage.setItem('ub_has_registered', 'true');
-          setPendingAdminAuthUser(null);
-          setIsAdminSecurityModalOpen(false);
-          setCurrentUser(loggedInUser);
+          localStorage.setItem(`ub_wallet_balance_${targetEmail.toLowerCase().trim()}`, String(walletBal));
+          adminSecurityPendingRef.current = true;
           handleSetPendingVerification(null);
-          setWelcomeMessage(`Welcome back, ${loggedInUser.name}! Admin access granted.`);
-          setActiveModal('admin-console');
-          setCurrentRoute('/');
-          return { success: true };
+          setPendingAdminAuthUser({ ...loggedInUser, role: 'Admin', walletBalance: walletBal });
+          setIsAdminSecurityModalOpen(true);
+          return { success: false, requireAdminSecurity: true };
         }
 
         const needsSecurity = isAccountSecurityRequired(targetEmail, role, userDocData);
@@ -6424,81 +6469,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const loginAdminDirect = async (
-    email: string,
-    password: string,
-    mode: 'claim' | 'login'
-  ): Promise<{ success: boolean; error?: string; needsClaim?: boolean }> => {
-    const cleanEmail = email.trim().toLowerCase();
-    if (!cleanEmail) {
-      return { success: false, error: 'Please enter your admin email address.' };
-    }
-    if (!password) {
-      return { success: false, error: 'Please enter your password.' };
-    }
-
-    try {
-      const endpoint = mode === 'claim' ? '/api/admin/auth/claim' : '/api/admin/auth/login';
-      const resp = await fetch(endpoint, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: cleanEmail, password }),
-      });
-      const data = await resp.json().catch(() => null);
-
-      if (!resp.ok || !data?.success || !data?.token) {
-        return {
-          success: false,
-          needsClaim: Boolean(data?.needsClaim),
-          error: data?.error || 'Invalid admin credentials.',
-        };
-      }
-
-      setAdminSessionToken(String(data.token));
-
-      const displayName =
-        data?.user?.name ||
-        (cleanEmail === 'tetelophokwane98@gmail.com' ? 'Tetelo Phokwane' : 'System Admin');
-      const curBal = Number(localStorage.getItem('wallet_balance') || 0);
-      const adminUser: UserProfile = {
-        id: String(data?.user?.id || 'user_admin'),
-        name: displayName,
-        fullName: displayName,
-        email: cleanEmail,
-        phone: '',
-        role: 'Admin',
-        status: 'approved',
-        isApproved: true,
-        walletBalance: Number.isFinite(curBal) ? curBal : 0,
-        assignedStoreId: '',
-        assignedStoreName: '',
-        isRegistered: true,
-        emailVerified: true,
-      };
-
-      localStorage.setItem('ub_admin_session', 'true');
-      localStorage.setItem('ub_admin_email', cleanEmail);
-      sessionStorage.setItem('ub_admin_5locks_passed', 'true');
-      sessionStorage.setItem('ub_app_active', 'true');
-      localStorage.setItem('ub_user_profile', JSON.stringify(adminUser));
-      localStorage.setItem('ub_has_registered', 'true');
-      setPendingAdminAuthUser(null);
-      setIsAdminSecurityModalOpen(false);
-      setCurrentUser(adminUser);
-      handleSetPendingVerification(null);
-      setWelcomeMessage(`Welcome, ${displayName}! Admin access unlocked.`);
-      setActiveModal('admin-console');
-      setCurrentRoute('/');
-
-      return { success: true };
-    } catch (err: any) {
-      return {
-        success: false,
-        error: err?.message || 'Could not reach server for admin verification.',
-      };
-    }
-  };
-
   const completeSecurityLogin = (userToActivate?: UserProfile) => {
     const user = userToActivate || pendingSecurityAuth?.pendingUser;
     if (!user) return;
@@ -6512,7 +6482,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       addAuthorizedAdminEmail(email);
       localStorage.setItem('ub_admin_session', 'true');
       if (!user.name || user.name === 'New User') {
-        user.name = email === 'tetelophokwane98@gmail.com' ? 'Tetelo Phokwane' : 'System Admin';
+        user.name = 'System Admin';
         user.fullName = user.name;
       }
     }
@@ -6558,7 +6528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }): Promise<{ success: boolean; error?: string; redirecting?: boolean }> => {
+  }): Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean }> => {
     if (options?.role && options.role !== 'Customer') {
       return {
         success: false,
@@ -6764,9 +6734,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               ? 'Admin'
               : (existingData?.role && existingData.role !== 'Customer' ? existingData.role : 'Customer'));
 
-        const initialBal = typeof existingData?.walletBalance === 'number'
+        let initialBal = typeof existingData?.walletBalance === 'number'
           ? existingData.walletBalance
           : 0;
+        try {
+          const wSnap = await getDoc(doc(db, 'wallets', u.uid));
+          if (wSnap.exists() && typeof wSnap.data()?.balance === 'number') {
+            initialBal = wSnap.data().balance;
+          } else if ((userRole === 'Admin' || isEmailAdmin(cleanEmail)) && initialBal === 0) {
+            const adminWSnap = await getDoc(doc(db, 'wallets', 'user_admin'));
+            if (adminWSnap.exists() && typeof adminWSnap.data()?.balance === 'number' && adminWSnap.data().balance > 0) {
+              initialBal = adminWSnap.data().balance;
+            }
+          }
+        } catch {}
 
         const nowIso = new Date().toISOString();
         const createdAtIso = existingData?.createdAt || nowIso;
@@ -6836,21 +6817,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         };
 
         if (userRole === 'Admin' || isEmailAdmin(cleanEmail)) {
-          const adminProfile: UserProfile = { ...gProfile, role: 'Admin', isRegistered: true, emailVerified: true };
-          localStorage.setItem('ub_admin_session', 'true');
-          sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+          const adminProfile: UserProfile = {
+            ...gProfile,
+            role: 'Admin',
+            walletBalance: initialBal,
+            isRegistered: true,
+            emailVerified: true,
+          };
+          localStorage.removeItem('ub_admin_session');
+          sessionStorage.removeItem('ub_admin_5locks_passed');
           if (cleanEmail) {
             localStorage.setItem('ub_admin_email', cleanEmail);
+            localStorage.setItem(`ub_wallet_balance_${cleanEmail}`, String(initialBal));
           }
-          localStorage.setItem('ub_user_profile', JSON.stringify(adminProfile));
-          localStorage.setItem('ub_has_registered', 'true');
-          setPendingAdminAuthUser(null);
-          setIsAdminSecurityModalOpen(false);
-          setCurrentUser(adminProfile);
-          setWelcomeMessage(`Welcome back, ${adminProfile.name}! Admin access granted.`);
-          setActiveModal('admin-console');
-          setCurrentRoute('/');
-          return { success: true };
+          localStorage.setItem('wallet_balance', String(initialBal));
+          adminSecurityPendingRef.current = true;
+          setPendingAdminAuthUser(adminProfile);
+          setIsAdminSecurityModalOpen(true);
+          return { success: true, requireAdminSecurity: true };
         }
 
         setCurrentUser(gProfile);
@@ -7854,7 +7838,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
-    paymentMethod?: 'wallet' | 'card';
+    paymentMethod?: 'wallet' | 'card' | 'snapscan';
+    walletAmountToDeduct?: number;
     customItems?: CartItem[];
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
@@ -7863,9 +7848,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     deliveryFee?: number;
     deliveryLat?: number;
     deliveryLng?: number;
+    storeLat?: number;
+    storeLng?: number;
     gpsAccuracy?: number;
   }): Promise<{ success: boolean; order?: MallOrder; error?: string }> => {
-    const { storeId, storeName, storeLocation, storeOwnerId, customerPhone, customerName, collectionDate, customItems, eventId, checkoutType, deliveryAddress, deliveryPhone, deliveryFee, deliveryLat, deliveryLng, gpsAccuracy } = params;
+    const { storeId, storeName, storeLocation, storeOwnerId, customerPhone, customerName, collectionDate, paymentMethod: orderPaymentMethod, walletAmountToDeduct, customItems, eventId, checkoutType, deliveryAddress, deliveryPhone, deliveryFee, deliveryLat, deliveryLng, storeLat, storeLng, gpsAccuracy } = params;
 
     // Check if event has passed (if it's an event-linked order)
     if (eventId) {
@@ -7906,15 +7893,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const platformFee = calculatePlatformFee(totalQuantity);
     const total = subtotal + platformFee + (deliveryFee || 0);
 
-    // 3. Wallet payment check
+    // 3. Wallet payment check (skip full wallet charge when paid via verified SnapScan)
+    const walletCharge =
+      typeof walletAmountToDeduct === 'number' && Number.isFinite(walletAmountToDeduct)
+        ? Math.max(0, Math.min(total, walletAmountToDeduct))
+        : orderPaymentMethod === 'snapscan'
+        ? 0
+        : total;
+
     const userBalance = typeof currentUser?.walletBalance === 'number'
       ? currentUser.walletBalance
       : Number(localStorage.getItem('wallet_balance') || 0);
 
-    if (userBalance < total) {
+    if (walletCharge > 0 && userBalance < walletCharge) {
       return {
         success: false,
-        error: `Insufficient wallet balance. Total is R${total.toFixed(2)} (including R${platformFee.toFixed(2)} mall fee + ${checkoutType === 'DELIVERY' ? 'delivery' : 'platform'} fee), but your balance is R${userBalance.toFixed(2)}. Please top up your wallet.`,
+        error: `Insufficient wallet balance. Required from wallet is R${walletCharge.toFixed(2)}, but your balance is R${userBalance.toFixed(2)}. Please top up your wallet.`,
       };
     }
 
@@ -7931,14 +7925,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const resolvedCustomerName = customerName?.trim() || currentUser?.name || currentUser?.fullName || 'Customer';
     const custQrId = resolveCustomerQrId(currentUser?.id, currentUser?.customerQrId);
 
+    const hostStore = stores.find((s) => s.id === storeId);
+    const resolvedStoreLat = typeof storeLat === 'number' && Number.isFinite(storeLat)
+      ? storeLat
+      : typeof hostStore?.lat === 'number' && Number.isFinite(hostStore.lat)
+      ? hostStore.lat
+      : undefined;
+    const resolvedStoreLng = typeof storeLng === 'number' && Number.isFinite(storeLng)
+      ? storeLng
+      : typeof hostStore?.lng === 'number' && Number.isFinite(hostStore.lng)
+      ? hostStore.lng
+      : undefined;
+
     const linkedEvent = eventId ? events.find((ev) => ev.id === eventId) : undefined;
     const newOrder: MallOrder = {
       id: orderId,
       orderNumber,
       storeId,
       storeName,
-      storeLocation: storeLocation || 'Universal Band Mall',
-      storeOwnerId: storeOwnerId || '',
+      storeLocation: storeLocation || hostStore?.location || 'Universal Band Mall',
+      storeOwnerId: storeOwnerId || hostStore?.ownerId || '',
+      storeLat: resolvedStoreLat,
+      storeLng: resolvedStoreLng,
+      vendorLat: resolvedStoreLat,
+      vendorLng: resolvedStoreLng,
+      vendorName: hostStore?.name || storeName,
       eventId: eventId || undefined,
       eventName: linkedEvent?.title || undefined,
       customerId: currentUser?.id || `guest_${Date.now()}`,
@@ -7963,13 +7974,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       collectionDate: collectionDate || 'Today',
       isTodayCollection,
       
-      // Delivery Fields
+      // Delivery & Exact GPS Coordinate Fields
       collectionMethod: checkoutType,
       deliveryAddress: checkoutType === 'DELIVERY' ? deliveryAddress : undefined,
       deliveryPhone: checkoutType === 'DELIVERY' ? deliveryPhone : undefined,
       deliveryFee: checkoutType === 'DELIVERY' ? deliveryFee : undefined,
       deliveryLat: checkoutType === 'DELIVERY' ? deliveryLat : undefined,
       deliveryLng: checkoutType === 'DELIVERY' ? deliveryLng : undefined,
+      customerLat: checkoutType === 'DELIVERY' ? deliveryLat : undefined,
+      customerLng: checkoutType === 'DELIVERY' ? deliveryLng : undefined,
+      customerAddress: checkoutType === 'DELIVERY' ? deliveryAddress : undefined,
       gpsAccuracy: checkoutType === 'DELIVERY' ? gpsAccuracy : undefined,
       
       // Step 1: Status = New Order (explicitly PAID on wallet checkout)
@@ -7986,34 +8000,44 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
 
-    // 4. Deduct wallet balance
-    const newBal = Math.max(0, userBalance - total);
-    try {
-      localStorage.setItem('wallet_balance', String(newBal));
-      setCurrentUser((prev) => ({
-        ...prev,
-        walletBalance: newBal,
-        phone: cleanPhone || prev.phone,
-      }));
-      setUserWalletDoc((prev) => ({
-        ...prev,
-        balance: newBal,
-      }));
-      if (currentUser?.id) {
-        setDoc(doc(db, 'users', currentUser.id), { walletBalance: newBal, phone: cleanPhone }, { merge: true }).catch(() => {});
-        setDoc(doc(db, 'wallets', currentUser.id), { balance: newBal }, { merge: true }).catch(() => {});
+    // 4. Deduct wallet balance (only the walletCharge portion)
+    if (walletCharge > 0) {
+      const newBal = Math.max(0, userBalance - walletCharge);
+      try {
+        localStorage.setItem('wallet_balance', String(newBal));
+        setCurrentUser((prev) => ({
+          ...prev,
+          walletBalance: newBal,
+          phone: cleanPhone || prev.phone,
+        }));
+        setUserWalletDoc((prev) => ({
+          ...prev,
+          balance: newBal,
+        }));
+        if (currentUser?.id) {
+          setDoc(doc(db, 'users', currentUser.id), { walletBalance: newBal, phone: cleanPhone }, { merge: true }).catch(() => {});
+          setDoc(doc(db, 'wallets', currentUser.id), { balance: newBal }, { merge: true }).catch(() => {});
+        }
+      } catch (e) {
+        console.warn('Wallet balance deduction notice:', e);
       }
-    } catch (e) {
-      console.warn('Wallet balance deduction notice:', e);
-    }
 
-    addWalletTransaction({
-      type: 'purchase',
-      title: `${storeName} Order (${orderNumber})`,
-      subtitle: `${totalQuantity} item(s) • Fee R${platformFee.toFixed(2)} • Ready for pickup`,
-      amount: -total,
-      reference: orderNumber,
-    });
+      addWalletTransaction({
+        type: 'purchase',
+        title: `${storeName} Order (${orderNumber})`,
+        subtitle: `${totalQuantity} item(s) • Fee R${platformFee.toFixed(2)} • Ready for pickup`,
+        amount: -walletCharge,
+        reference: orderNumber,
+      });
+    } else if (orderPaymentMethod === 'snapscan') {
+      addWalletTransaction({
+        type: 'purchase',
+        title: `${storeName} Order (${orderNumber})`,
+        subtitle: `Paid via SnapScan (R${total.toFixed(2)}) • Ready for pickup`,
+        amount: 0,
+        reference: orderNumber,
+      });
+    }
 
     // 5. Save order to Firestore and local state
     try {
@@ -8544,13 +8568,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isDelivery = order.collectionMethod === 'DELIVERY';
     const hostStore = stores.find((s) => s.id === order.storeId);
 
-    const vendorLat = hostStore?.lat || order.vendorLat || -25.1703;
-    const vendorLng = hostStore?.lng || order.vendorLng || 29.5252;
-    const vendorName = hostStore?.name || order.storeName || 'Florence Kitchen';
+    const vendorLat = hostStore?.lat ?? order.storeLat ?? order.vendorLat;
+    const vendorLng = hostStore?.lng ?? order.storeLng ?? order.vendorLng;
+    const vendorName = hostStore?.name || order.storeName || 'Store';
 
-    const customerLat = order.deliveryLat || order.customerLat || -25.1650;
-    const customerLng = order.deliveryLng || order.customerLng || 29.5300;
-    const customerAddress = order.deliveryAddress || 'Elias Motsoaledi Zone...';
+    const customerLat = order.deliveryLat ?? order.customerLat;
+    const customerLng = order.deliveryLng ?? order.customerLng;
+    const customerAddress = order.deliveryAddress || order.customerAddress || 'Customer Location';
 
     const pickupPin = order.pickupPin || Math.floor(100000 + Math.random() * 900000).toString();
     const deliveryPin = order.deliveryPin || Math.floor(100000 + Math.random() * 900000).toString();
@@ -8560,11 +8584,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'ready_for_pickup',
       pickupPin,
       deliveryPin,
-      vendorLat,
-      vendorLng,
+      ...(typeof vendorLat === 'number' && typeof vendorLng === 'number'
+        ? { storeLat: vendorLat, storeLng: vendorLng, vendorLat, vendorLng }
+        : {}),
       vendorName,
-      customerLat,
-      customerLng,
+      ...(typeof customerLat === 'number' && typeof customerLng === 'number'
+        ? { deliveryLat: customerLat, deliveryLng: customerLng, customerLat, customerLng }
+        : {}),
       customerAddress,
       orderAmount: order.total,
       readyAt: new Date().toISOString(),
@@ -8576,11 +8602,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await setDoc(doc(db, 'orders', order.id), cleanForFirestore({
         ...updatedOrder,
         status: 'ready_for_driver',
-        vendorLat,
-        vendorLng,
+        ...(typeof vendorLat === 'number' && typeof vendorLng === 'number'
+          ? { storeLat: vendorLat, storeLng: vendorLng, vendorLat, vendorLng }
+          : {}),
         vendorName,
-        customerLat,
-        customerLng,
+        ...(typeof customerLat === 'number' && typeof customerLng === 'number'
+          ? { deliveryLat: customerLat, deliveryLng: customerLng, customerLat, customerLng }
+          : {}),
         customerAddress,
         orderAmount: order.total,
         createdAt: Date.now(),
@@ -8653,7 +8681,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // --- Step 4: Driver Confirms Pickup / Accepts Order ---
   const acceptOrder = async (
     orderId: string,
-    driver: { id: string; name: string; phone: string; plate: string; photo?: string }
+    driver: { id: string; name: string; phone: string; plate: string; photo?: string; lat?: number; lng?: number }
   ): Promise<{ success: boolean; message: string; order?: MallOrder }> => {
     const order = mallOrders.find((o) => o.id === orderId || o.orderNumber === orderId);
     if (!order) {
@@ -8683,10 +8711,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const pickupPin = order.pickupPin || Math.floor(100000 + Math.random() * 900000).toString();
     const deliveryPin = order.deliveryPin || Math.floor(100000 + Math.random() * 900000).toString();
     const driverPhoto = driver.photo || '';
+    const hostStore = stores.find((s) => s.id === order.storeId);
+    const resolvedStoreLat = order.storeLat ?? order.vendorLat ?? hostStore?.lat;
+    const resolvedStoreLng = order.storeLng ?? order.vendorLng ?? hostStore?.lng;
 
     // Step 4: Status changes to Driver Assigned - [Driver Name] (PIN-based handoff; customer scans use permanent Profile ONE QR)
     const updatedOrder: MallOrder = {
       ...order,
+      ...(typeof resolvedStoreLat === 'number' && typeof resolvedStoreLng === 'number'
+        ? { storeLat: resolvedStoreLat, storeLng: resolvedStoreLng, vendorLat: resolvedStoreLat, vendorLng: resolvedStoreLng }
+        : {}),
+      ...(typeof driver.lat === 'number' && typeof driver.lng === 'number'
+        ? { driverLat: driver.lat, driverLng: driver.lng, driverLocationUpdatedAt: new Date().toISOString() }
+        : {}),
       deliveryDriverId: driver.id,
       deliveryDriverName: driver.name,
       deliveryDriverPhone: driver.phone,
@@ -8747,6 +8784,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       message: `Pickup confirmed! Show Pickup PIN ${pickupPin} at ${order.storeName}.`,
       order: updatedOrder,
     };
+  };
+
+  // --- Continuous 5-second Driver Live Location Update ---
+  const updateDriverOrderLocation = async (
+    orderId: string,
+    coords: { lat: number; lng: number }
+  ): Promise<void> => {
+    if (!orderId || typeof coords?.lat !== 'number' || typeof coords?.lng !== 'number') return;
+    if (!Number.isFinite(coords.lat) || !Number.isFinite(coords.lng)) return;
+
+    const nowIso = new Date().toISOString();
+    setMallOrders((prev) =>
+      prev.map((o) =>
+        o.id === orderId
+          ? { ...o, driverLat: coords.lat, driverLng: coords.lng, driverLocationUpdatedAt: nowIso }
+          : o
+      )
+    );
+
+    try {
+      await setDoc(
+        doc(db, 'mall_orders', orderId),
+        { driverLat: coords.lat, driverLng: coords.lng, driverLocationUpdatedAt: nowIso },
+        { merge: true }
+      );
+    } catch (e) {}
   };
 
   // --- Step 6: Store Scans Driver QR Code ---
@@ -9134,7 +9197,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         pendingVerification,
         setPendingVerification: handleSetPendingVerification,
         loginAsAdminMaster,
-        loginAdminDirect,
         sendEmailOtp,
         resetPasswordWithOtp,
         resetPasswordDirectly,
@@ -9276,6 +9338,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         checkIsStoreOnline,
         markOrderReady,
         acceptOrder,
+        updateDriverOrderLocation,
         verifyDriverStorePickup,
         confirmStoreHandoverToDriver,
         verifyCustomerDelivery,

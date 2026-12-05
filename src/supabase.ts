@@ -100,6 +100,29 @@ export function getAdminSessionToken(): string | null {
   return inMemoryAdminSessionToken;
 }
 
+const PUBLIC_WEB_APP_URL =
+  env.VITE_PUBLIC_APP_URL ||
+  'https://ais-pre-qg6ueutevpurrokkvgbhp2-930625502633.europe-west2.run.app';
+
+export function getPublicWebAppUrl(path = ''): string {
+  const normalizedPath = path && !path.startsWith('/') ? `/${path}` : path;
+  if (typeof window !== 'undefined') {
+    try {
+      const origin = window.location.origin;
+      if (
+        origin &&
+        !origin.startsWith('http://localhost') &&
+        !origin.startsWith('https://localhost') &&
+        !origin.startsWith('capacitor:') &&
+        !origin.startsWith('file:')
+      ) {
+        return `${origin}${normalizedPath}`;
+      }
+    } catch {}
+  }
+  return `${PUBLIC_WEB_APP_URL}${normalizedPath}`;
+}
+
 export function getActionCodeSettings(): { url: string; handleCodeInApp: boolean } | undefined {
   if (typeof window === 'undefined') return undefined;
   const origin = window.location.origin;
@@ -347,9 +370,7 @@ export async function sendPasswordResetEmail(
   email: string,
   actionSettings?: { url?: string }
 ): Promise<void> {
-  const redirectTo =
-    actionSettings?.url ||
-    (typeof window !== 'undefined' ? `${window.location.origin}/reset-password` : undefined);
+  const redirectTo = actionSettings?.url || getPublicWebAppUrl('/reset-password');
   const { error } = await supabase.auth.resetPasswordForEmail(email.trim().toLowerCase(), {
     redirectTo,
   });

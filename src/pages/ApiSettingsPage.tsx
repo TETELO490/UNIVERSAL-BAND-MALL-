@@ -3,19 +3,12 @@ import { useApp } from '../context/AppContext';
 import {
   ArrowLeft,
   Settings,
-  CreditCard,
   Ticket,
   Save,
   CheckCircle2,
   Lock,
   Eye,
   EyeOff,
-  ExternalLink,
-  ShieldCheck,
-  Server,
-  Zap,
-  Download,
-  FolderArchive,
 } from 'lucide-react';
 
 
@@ -139,7 +132,7 @@ export const ApiSettingsPage: React.FC = () => {
             <div className="relative">
               <input
                 type={showOnevoucherKey ? 'text' : 'password'}
-                placeholder="ov_live_tok_xxxxxxxxxxxxxxxxxxxxxxxx"
+                placeholder="Paste OneVoucher API Key"
                 value={onevoucherApiKey}
                 onChange={(e) => setOnevoucherApiKey(e.target.value)}
                 className="w-full bg-black/60 border border-white/10 rounded-xl pl-3.5 pr-10 py-2.5 text-xs text-white placeholder:text-gray-600 focus:border-[#FACC15] focus:outline-none transition font-mono font-medium"
@@ -167,24 +160,6 @@ export const ApiSettingsPage: React.FC = () => {
         </form>
       </div>
 
-      {/* SECTION 3: Export & Download Project ZIP */}
-      <div className="bg-[#121212] border border-white/10 rounded-2xl p-5 mb-6 shadow-xl">
-        <div className="flex items-center gap-2 mb-3 text-[#FACC15]">
-          <FolderArchive className="w-5 h-5 stroke-[2.5]" />
-          <h2 className="font-bold text-sm tracking-tight text-white uppercase">App Source Code & Assets</h2>
-        </div>
-        <p className="text-xs text-gray-400 mb-4 leading-relaxed">
-          Download the complete project package (.zip) including all React components, Capacitor Android configuration, and Firebase rules to build your APK or run locally.
-        </p>
-        <a
-          href="/app-source.zip"
-          download="universal-band-app.zip"
-          className="w-full bg-[#FACC15] hover:bg-yellow-400 active:scale-95 text-black font-black text-xs py-3 rounded-xl flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
-        >
-          <Download className="w-4 h-4 stroke-[2.5]" />
-          <span>DOWNLOAD COMPLETE APP (.ZIP)</span>
-        </a>
-      </div>
 
       {/* Security note footer */}
       <div className="text-center text-[10px] text-gray-500 flex items-center justify-center gap-1.5 pt-2">

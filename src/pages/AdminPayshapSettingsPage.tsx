@@ -74,7 +74,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
       localStorage.getItem('ub_admin_session') === 'true');
 
   const [payshapInput, setPayshapInput] = useState<string>(
-    tymebankPayshapNumber || '0821234567'
+    tymebankPayshapNumber || ''
   );
   const [isSaving, setIsSaving] = useState<boolean>(false);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
@@ -342,7 +342,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
         </span>
         <div className="mt-1.5 flex items-center justify-between gap-3">
           <span className="text-2xl font-mono font-black text-[#FACC15] tracking-wide tabular-nums break-all">
-            {tymebankPayshapNumber || '0821234567'}
+            {tymebankPayshapNumber || 'Not configured'}
           </span>
           <Smartphone className="w-5 h-5 text-[#FACC15] shrink-0" />
         </div>

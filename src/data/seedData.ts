@@ -1,18 +1,18 @@
 import { EventItem, MenuItem, MenuItemDoc, Promoter, Reservation, Store, UserProfile } from '../types';
 
 export const INITIAL_USER: UserProfile = {
-  id: 'user_admin',
-  name: 'System Admin',
-  fullName: 'System Admin',
-  idNumber: '0000000000000',
-  age: 30,
-  email: 'admin@universalband.co.za',
+  id: 'guest_user',
+  name: 'Guest',
+  fullName: 'Guest',
+  idNumber: '',
+  age: 0,
+  email: '',
   phone: '',
-  role: 'Admin',
+  role: 'Customer',
   assignedStoreId: '',
   assignedStoreName: '',
   walletBalance: 0,
-  isRegistered: true,
+  isRegistered: false,
 };
 
 export const INITIAL_PROMOTERS: Promoter[] = [];

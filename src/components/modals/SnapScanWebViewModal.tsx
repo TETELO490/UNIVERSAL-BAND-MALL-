@@ -47,7 +47,7 @@ export const SnapScanWebViewModal: React.FC<SnapScanWebViewModalProps> = ({
   const isVerifiedAdmin = isUserVerifiedAdminSession(currentUser);
   const [copied, setCopied] = useState(false);
   const [isApproved, setIsApproved] = useState(false);
-  const [mode, setMode] = useState<'demo' | 'live'>('demo');
+  const [mode, setMode] = useState<'manual' | 'live'>('manual');
   const [qrImageUrl, setQrImageUrl] = useState('');
   const [manualApproving, setManualApproving] = useState(false);
 
@@ -211,11 +211,6 @@ export const SnapScanWebViewModal: React.FC<SnapScanWebViewModalProps> = ({
 
       {/* Main Low-Data Mobile Checkout Screen */}
       <div className="flex-1 overflow-y-auto p-4 max-w-sm w-full mx-auto space-y-4 text-center">
-        {mode === 'demo' && (
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/15 border border-amber-500/40 text-amber-300 text-[10px] font-black uppercase tracking-wider">
-            Manual / Demo Mode
-          </div>
-        )}
 
         {/* BIG PAY LINK BUTTON & QR CODE */}
         <div className="bg-[#161616] border border-[#FACC15]/40 rounded-3xl p-5 space-y-4 shadow-2xl">

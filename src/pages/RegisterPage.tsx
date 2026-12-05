@@ -570,7 +570,7 @@ export const RegisterPage: React.FC = () => {
               required
               value={email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="e.g. tetelophokwane98@gmail.com"
+              placeholder="e.g. admin@universalband.co.za"
               className="w-full bg-black/60 border border-white/15 rounded-xl px-3.5 py-2.5 text-xs text-white font-bold focus:outline-none focus:border-[#FACC15]"
             />
           </div>

@@ -41,7 +41,7 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
   const [snapCode, setSnapCode] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [webhookAuthKey, setWebhookAuthKey] = useState('');
-  const [mode, setMode] = useState<'demo' | 'live'>('demo');
+  const [mode, setMode] = useState<'manual' | 'live'>('manual');
   const [qrImageUrl, setQrImageUrl] = useState('');
 
   // Visibility toggles (masked as dots by default)
@@ -89,7 +89,7 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
         setSnapCode(String(data?.snapCode || ''));
         setApiKey(String(data?.apiKey || ''));
         setWebhookAuthKey(String(data?.webhookAuthKey || ''));
-        setMode(data?.mode === 'live' ? 'live' : 'demo');
+        setMode(data?.mode === 'live' ? 'live' : 'manual');
         setQrImageUrl(String(data?.qrImageUrl || ''));
       }
     } catch (e: any) {
@@ -336,7 +336,7 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
               </div>
             ) : (
               <>
-                {/* One-Tap Mode Toggle: Manual / Demo Mode vs Live SnapScan Mode */}
+                {/* One-Tap Mode Toggle: Manual Verification Mode vs Live SnapScan Mode */}
                 <div className="p-3 rounded-xl bg-black/50 border border-white/10 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[11px] font-black text-gray-300 uppercase tracking-wider">
@@ -349,20 +349,20 @@ export const AdminSnapScanSettingsPage: React.FC = () => {
                           : 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
                       }`}
                     >
-                      {mode === 'live' ? 'Live SnapScan Mode' : 'Manual / Demo Mode'}
+                      {mode === 'live' ? 'Live SnapScan Mode' : 'Manual Verification'}
                     </span>
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
-                      onClick={() => setMode('demo')}
+                      onClick={() => setMode('manual')}
                       className={`min-h-[40px] rounded-lg text-xs font-black transition cursor-pointer ${
-                        mode === 'demo'
+                        mode === 'manual'
                           ? 'bg-amber-400 text-black'
                           : 'bg-white/5 text-gray-400 hover:text-white'
                       }`}
                     >
-                      Manual / Demo Mode
+                      Manual Verification
                     </button>
                     <button
                       type="button"

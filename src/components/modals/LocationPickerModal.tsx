@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import L from 'leaflet';
 import { X, MapPin, Check, Navigation, Compass } from 'lucide-react';
-import { formatGeolocationError, isBannedLocation } from '../../utils/gpsHelper';
+import { formatGeolocationError, isBannedLocation, isValidCoordinatePair } from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 
@@ -10,35 +10,40 @@ interface LocationPickerModalProps {
   onClose: () => void;
   onSelectLocation: (address: string, coords?: { lat: number; lng: number }) => void;
   initialAddress?: string;
+  initialCoords?: { lat: number; lng: number };
 }
 
-const DEFAULT_CENTER: [number, number] = [-23.9045, 29.4688]; // Polokwane CBD, Limpopo
+const FALLBACK_VIEW: [number, number] = [-25.5, 28.5];
 
 export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
   isOpen,
   onClose,
   onSelectLocation,
   initialAddress,
+  initialCoords,
 }) => {
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const mapContainerRef = useRef<HTMLDivElement>(null);
 
-  const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number }>({
-    lat: DEFAULT_CENTER[0],
-    lng: DEFAULT_CENTER[1],
-  });
-  const [addressPreview, setAddressPreview] = useState<string>('Polokwane CBD, Limpopo');
+  const hasInitial = isValidCoordinatePair(initialCoords?.lat, initialCoords?.lng);
+  const [selectedCoords, setSelectedCoords] = useState<{ lat: number; lng: number } | null>(
+    hasInitial ? { lat: initialCoords!.lat, lng: initialCoords!.lng } : null
+  );
+  const [addressPreview, setAddressPreview] = useState<string>(
+    hasInitial && initialAddress ? initialAddress : 'Detecting your real GPS location...'
+  );
   const [isResolving, setIsResolving] = useState<boolean>(false);
   const [searchInput, setSearchInput] = useState<string>('');
   const [isSearching, setIsSearching] = useState<boolean>(false);
+  const [isMapReady, setIsMapReady] = useState<boolean>(false);
 
   const handleSearchAddress = async (queryStr: string) => {
     if (!queryStr || queryStr.trim().length < 2) return;
     setIsSearching(true);
     try {
       const res = await fetch(
-        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(queryStr + ', Limpopo, South Africa')}&limit=1`,
+        `https://nominatim.openstreetmap.org/search?format=json&q=${encodeURIComponent(queryStr + ', South Africa')}&limit=1`,
         { headers: { Accept: 'application/json' } }
       );
       if (res.ok) {
@@ -47,9 +52,8 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           const lat = parseFloat(list[0].lat);
           const lon = parseFloat(list[0].lon);
           setSelectedCoords({ lat, lng: lon });
-          if (mapRef.current && markerRef.current) {
+          if (mapRef.current) {
             mapRef.current.setView([lat, lon], 16);
-            markerRef.current.setLatLng([lat, lon]);
           }
           const cleanName = list[0].display_name.split(',').slice(0, 3).join(',').trim();
           setAddressPreview(`${cleanName} (${lat.toFixed(4)}, ${lon.toFixed(4)})`);
@@ -77,19 +81,38 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
       }
     } catch (_) {}
 
-    // Fallback format
     setAddressPreview(`GPS Location (${lat.toFixed(5)}, ${lng.toFixed(5)})`);
     setIsResolving(false);
   };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      setIsMapReady(false);
+      return;
+    }
 
     const timer = setTimeout(() => {
       if (mapContainerRef.current && !mapRef.current) {
+        const validInit = isValidCoordinatePair(initialCoords?.lat, initialCoords?.lng);
+        const startCenter: [number, number] = validInit
+          ? [initialCoords!.lat, initialCoords!.lng]
+          : FALLBACK_VIEW;
+
+        if (validInit) {
+          setSelectedCoords({ lat: initialCoords!.lat, lng: initialCoords!.lng });
+          if (initialAddress) {
+            setAddressPreview(initialAddress);
+          } else {
+            void resolveAddressFromCoords(initialCoords!.lat, initialCoords!.lng);
+          }
+        } else {
+          setSelectedCoords(null);
+          setAddressPreview('Detecting your real GPS location...');
+        }
+
         const map = L.map(mapContainerRef.current, {
-          center: DEFAULT_CENTER,
-          zoom: 14,
+          center: startCenter,
+          zoom: validInit ? 17 : 5,
           zoomControl: true,
         });
 
@@ -98,54 +121,87 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           attribution: '© OpenStreetMap',
         }).addTo(map);
 
-        const pinIcon = L.divIcon({
-          className: 'ub-map-pin',
-          html: `<div style="background-color: #D32F2F; color: white; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 14px rgba(211,47,47,0.45); border: 3px solid white; font-size: 18px; transform: translate(-50%, -50%); cursor: grab;">📍</div>`,
-          iconSize: [38, 38],
-          iconAnchor: [19, 19],
-        });
-
-        const marker = L.marker(DEFAULT_CENTER, {
-          draggable: true,
-          icon: pinIcon,
-        }).addTo(map);
-
-        markerRef.current = marker;
         mapRef.current = map;
-
-        marker.on('dragend', (e) => {
-          const latlng = e.target.getLatLng();
-          setSelectedCoords({ lat: latlng.lat, lng: latlng.lng });
-          resolveAddressFromCoords(latlng.lat, latlng.lng);
-        });
+        setIsMapReady(true);
 
         map.on('click', (e) => {
-          marker.setLatLng(e.latlng);
           setSelectedCoords({ lat: e.latlng.lat, lng: e.latlng.lng });
-          resolveAddressFromCoords(e.latlng.lat, e.latlng.lng);
+          void resolveAddressFromCoords(e.latlng.lat, e.latlng.lng);
         });
 
-        resolveAddressFromCoords(DEFAULT_CENTER[0], DEFAULT_CENTER[1]);
+        if (!validInit) {
+          void handleLocateMe();
+        }
       }
     }, 100);
 
     return () => {
       clearTimeout(timer);
-      if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
-        navigator.geolocation.clearWatch(watchIdRef.current);
-        watchIdRef.current = null;
-      }
+      stopPickerWatch();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
         markerRef.current = null;
       }
+      setIsMapReady(false);
     };
   }, [isOpen]);
 
+  // Sync pin only when real coordinates are selected (never drop a fake Polokwane pin)
+  useEffect(() => {
+    const map = mapRef.current;
+    if (!isOpen || !isMapReady || !map) return;
+
+    if (!selectedCoords || !isValidCoordinatePair(selectedCoords.lat, selectedCoords.lng)) {
+      if (markerRef.current) {
+        markerRef.current.remove();
+        markerRef.current = null;
+      }
+      return;
+    }
+
+    if (!markerRef.current) {
+      const pinIcon = L.divIcon({
+        className: 'ub-map-pin',
+        html: `<div style="background-color: #D32F2F; color: white; width: 38px; height: 38px; border-radius: 50%; display: flex; align-items: center; justify-content: center; box-shadow: 0 6px 14px rgba(211,47,47,0.45); border: 3px solid white; font-size: 18px; transform: translate(-50%, -50%); cursor: grab;">📍</div>`,
+        iconSize: [38, 38],
+        iconAnchor: [19, 19],
+      });
+
+      const marker = L.marker([selectedCoords.lat, selectedCoords.lng], {
+        draggable: true,
+        icon: pinIcon,
+      }).addTo(map);
+
+      marker.on('dragend', (e) => {
+        const latlng = e.target.getLatLng();
+        setSelectedCoords({ lat: latlng.lat, lng: latlng.lng });
+        void resolveAddressFromCoords(latlng.lat, latlng.lng);
+      });
+
+      markerRef.current = marker;
+      map.setView([selectedCoords.lat, selectedCoords.lng], 17);
+    } else {
+      markerRef.current.setLatLng([selectedCoords.lat, selectedCoords.lng]);
+    }
+  }, [isOpen, isMapReady, selectedCoords]);
+
   const watchIdRef = useRef<number | null>(null);
+  const locateTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopPickerWatch = () => {
+    if (watchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(watchIdRef.current);
+      watchIdRef.current = null;
+    }
+    if (locateTimerRef.current) {
+      clearTimeout(locateTimerRef.current);
+      locateTimerRef.current = null;
+    }
+  };
 
   const handleLocateMe = async () => {
+    stopPickerWatch();
     setIsResolving(true);
     const perm = await ensureLocationPermission();
     if (!perm.granted) {
@@ -155,17 +211,47 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
     }
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setAddressPreview("GPS is not supported on this device/browser");
+      setAddressPreview('GPS is not supported on this device/browser');
       setIsResolving(false);
       return;
     }
 
-    if (watchIdRef.current !== null) {
-      navigator.geolocation.clearWatch(watchIdRef.current);
-      watchIdRef.current = null;
-    }
+    setAddressPreview('Locking exact GPS coordinates...');
+    let bestFix: { lat: number; lng: number; acc: number } | null = null;
 
-    setAddressPreview("Searching REAL house... go outside, wait 20 sec...");
+    const commitFix = (lat: number, lng: number, acc: number) => {
+      stopPickerWatch();
+      setSelectedCoords({ lat, lng });
+      if (mapRef.current && markerRef.current) {
+        mapRef.current.setView([lat, lng], 18);
+        markerRef.current.setLatLng([lat, lng]);
+      }
+      (window as any).currentDeliveryLat = lat;
+      (window as any).currentDeliveryLng = lng;
+
+      setAddressPreview(`✅ GPS Locked (±${Math.round(acc)}m)`);
+      resolveAddressFromCoords(lat, lng);
+
+      try {
+        setDoc(doc(db, 'customer_locations', 'latest'), {
+          lat,
+          lng,
+          accuracy: acc,
+          source: 'exact_free_gps',
+          updatedAt: Date.now(),
+        }, { merge: true });
+      } catch (_) {}
+    };
+
+    locateTimerRef.current = setTimeout(() => {
+      if (bestFix) {
+        commitFix(bestFix.lat, bestFix.lng, bestFix.acc);
+      } else {
+        stopPickerWatch();
+        setIsResolving(false);
+        setAddressPreview('Tap map to drop pin or step outside for GPS');
+      }
+    }, 10000);
 
     watchIdRef.current = navigator.geolocation.watchPosition(
       (position) => {
@@ -173,84 +259,43 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
         const lng = position.coords.longitude;
         const acc = position.coords.accuracy;
 
-        console.log("Accuracy:", position.coords.accuracy + "m");
-
-        // BLOCK fake Gemsbokspruit location -25.3273, 28.9422
         if (isBannedLocation(lat, lng)) {
-          setAddressPreview("❌ Fake location blocked - Go OUTSIDE for real GPS");
-          if (watchIdRef.current !== null) {
-            navigator.geolocation.clearWatch(watchIdRef.current);
-            watchIdRef.current = null;
-          }
+          stopPickerWatch();
+          setAddressPreview('❌ Fake location blocked - Go OUTSIDE for real GPS');
           setIsResolving(false);
           return;
         }
 
-        // Only save when accuracy < 25m = your real house
-        if (acc >= 25) {
-          // FAR - reject it, keep watching
-          setAddressPreview(`Still NEAR ${Math.round(acc)}m - Go outside Boss, wait... (Need < 25m)`);
-          return;
+        if (!bestFix || acc < bestFix.acc) {
+          bestFix = { lat, lng, acc };
+          setSelectedCoords({ lat, lng });
+          if (mapRef.current && markerRef.current) {
+            mapRef.current.setView([lat, lng], 17);
+            markerRef.current.setLatLng([lat, lng]);
+          }
         }
 
-        // REAL - accept it
-        console.log("EXACT FREE:", lat, lng);
-        setSelectedCoords({ lat, lng });
-        if (mapRef.current && markerRef.current) {
-          mapRef.current.setView([lat, lng], 18); // Zoom to house level
-          markerRef.current.setLatLng([lat, lng]);
-        }
-
-        (window as any).currentDeliveryLat = lat;
-        (window as any).currentDeliveryLng = lng;
-
-        setAddressPreview(`✅ EXACT FREE HOUSE ${Math.round(acc)}m`);
-        resolveAddressFromCoords(lat, lng);
-
-        // Save lat,lng to Firebase here
-        try {
-          setDoc(doc(db, 'customer_locations', 'latest'), {
-            lat,
-            lng,
-            accuracy: acc,
-            source: 'exact_free_gps',
-            updatedAt: Date.now()
-          }, { merge: true });
-        } catch (_) {}
-
-        if (watchIdRef.current !== null) {
-          navigator.geolocation.clearWatch(watchIdRef.current);
-          watchIdRef.current = null;
+        if (acc <= 25) {
+          commitFix(lat, lng, acc);
         }
       },
       (error) => {
+        stopPickerWatch();
         const friendlyMsg = formatGeolocationError(error);
-        console.warn("Geolocation notice:", friendlyMsg);
-        setAddressPreview("📍 Allow PRECISE location + Turn on Location + Go outside");
+        console.warn('Geolocation notice:', friendlyMsg);
+        setAddressPreview('📍 Allow PRECISE location + Turn on Location + Go outside');
         setIsResolving(false);
-        if (watchIdRef.current !== null) {
-          navigator.geolocation.clearWatch(watchIdRef.current);
-          watchIdRef.current = null;
-        }
       },
       {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: 30000
+        timeout: 25000,
       }
     );
   };
 
-  const handleQuickPreset = (lat: number, lng: number, name: string) => {
-    setSelectedCoords({ lat, lng });
-    setAddressPreview(`${name} (${lat.toFixed(4)}, ${lng.toFixed(4)})`);
-    if (mapRef.current && markerRef.current) {
-      mapRef.current.setView([lat, lng], 15);
-      markerRef.current.setLatLng([lat, lng]);
-    }
-  };
-
   const handleConfirm = () => {
+    if (!selectedCoords) return;
     onSelectLocation(addressPreview, selectedCoords);
     onClose();
   };
@@ -317,45 +362,6 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
           </button>
         </div>
 
-        {/* Quick Area Presets */}
-        <div className="bg-gray-50 border-b border-gray-200 p-2 overflow-x-auto no-scrollbar flex items-center gap-1.5 shrink-0 text-xs">
-          <button
-            type="button"
-            onClick={() => handleQuickPreset(-23.9045, 29.4688, 'Polokwane CBD')}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-blue-50 text-[11px] font-bold shrink-0 cursor-pointer text-[#0D47A1]"
-          >
-            🏢 Polokwane CBD
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickPreset(-23.8569, 29.3905, 'Seshego')}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-blue-50 text-[11px] font-bold shrink-0 cursor-pointer text-[#0D47A1]"
-          >
-            🏘️ Seshego
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickPreset(-23.8967, 29.7289, 'Mankweng')}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-blue-50 text-[11px] font-bold shrink-0 cursor-pointer text-[#0D47A1]"
-          >
-            🎓 Mankweng
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickPreset(-23.9161, 29.482, 'Flora Park')}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-blue-50 text-[11px] font-bold shrink-0 cursor-pointer text-[#0D47A1]"
-          >
-            🏡 Flora Park
-          </button>
-          <button
-            type="button"
-            onClick={() => handleQuickPreset(-23.8825, 29.4975, 'Mall of the North')}
-            className="px-2.5 py-1 rounded-lg bg-white border border-gray-200 hover:bg-blue-50 text-[11px] font-bold shrink-0 cursor-pointer text-[#0D47A1]"
-          >
-            🛍️ Mall of the North
-          </button>
-        </div>
-
         {/* Leaflet Map Canvas */}
         <div ref={mapContainerRef} className="flex-1 w-full bg-gray-100 relative" />
 
@@ -375,11 +381,12 @@ export const LocationPickerModal: React.FC<LocationPickerModalProps> = ({
 
           <button
             type="button"
+            disabled={!selectedCoords}
             onClick={handleConfirm}
-            className="w-full py-3 bg-[#D32F2F] hover:bg-red-700 active:scale-98 text-white font-black text-xs rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer"
+            className="w-full py-3 bg-[#D32F2F] hover:bg-red-700 active:scale-98 disabled:opacity-50 text-white font-black text-xs rounded-xl shadow-md transition flex items-center justify-center gap-1.5 cursor-pointer"
           >
             <Check className="w-4 h-4" />
-            <span>Confirm Delivery Location</span>
+            <span>{selectedCoords ? 'Confirm Delivery Location' : 'Waiting for GPS / Tap Map...'}</span>
           </button>
         </div>
       </div>

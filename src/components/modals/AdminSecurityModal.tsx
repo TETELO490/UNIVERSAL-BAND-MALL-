@@ -117,7 +117,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   const [setupLuckyNumber, setSetupLuckyNumber] = useState<string>('');
   const [setupConfirmLuckyNumber, setSetupConfirmLuckyNumber] = useState<string>('');
   const [setupRecoveryEmail, setSetupRecoveryEmail] = useState<string>(
-    'tetelophokwane98@gmail.com'
+    'admin@universalband.co.za'
   );
   const [setupPattern, setSetupPattern] = useState<number[]>([]);
   const [setupConfirmPattern, setSetupConfirmPattern] = useState<number[]>([]);
@@ -192,7 +192,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       pendingAdminAuthUser?.email ||
       currentUser?.email ||
       localStorage.getItem('ub_admin_email') ||
-      'tetelophokwane98@gmail.com'
+      'admin@universalband.co.za'
     )
       .trim()
       .toLowerCase();
@@ -299,7 +299,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
           setSetupPattern([]);
           setSetupConfirmPattern([]);
           setSetupFingerprintCredId('');
-          setSetupRecoveryEmail(resolvedAdminEmail || 'tetelophokwane98@gmail.com');
+          setSetupRecoveryEmail(resolvedAdminEmail || 'admin@universalband.co.za');
         }
       } catch (e) {
         console.warn('Error loading admin locks vault:', e);
@@ -535,7 +535,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
         pendingAdminAuthUser?.email ||
         currentUser?.email ||
         localStorage.getItem('ub_admin_email') ||
-        'tetelophokwane98@gmail.com'
+        'admin@universalband.co.za'
       )
         .trim()
         .toLowerCase();
@@ -629,7 +629,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     const adminEmail =
       setupRecoveryEmail.trim().toLowerCase() ||
       currentUser?.email ||
-      'tetelophokwane98@gmail.com';
+      'admin@universalband.co.za';
     setLoading(true);
 
     try {
@@ -674,7 +674,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       const adminEmail =
         setupRecoveryEmail.trim().toLowerCase() ||
         currentUser?.email ||
-        'tetelophokwane98@gmail.com';
+        'admin@universalband.co.za';
       const res = await enrollFingerprintBiometrics(
         adminEmail,
         currentUser?.fullName || currentUser?.name || 'Universal Band Admin',
@@ -763,7 +763,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
         currentUser?.email ||
         localStorage.getItem('ub_admin_email') ||
         setupRecoveryEmail ||
-        'tetelophokwane98@gmail.com'
+        'admin@universalband.co.za'
       )
         .trim()
         .toLowerCase();
@@ -824,7 +824,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     setModalMode('FINGERPRINT_EMAIL_VERIFY');
 
     const adminEmail =
-      vault?.recoveryEmail || currentUser?.email || 'tetelophokwane98@gmail.com';
+      vault?.recoveryEmail || currentUser?.email || 'admin@universalband.co.za';
     setLoading(true);
 
     try {
@@ -864,7 +864,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
         pendingAdminAuthUser?.email ||
         currentUser?.email ||
         localStorage.getItem('ub_admin_email') ||
-        'tetelophokwane98@gmail.com'
+        'admin@universalband.co.za'
       )
         .trim()
         .toLowerCase();
@@ -1255,7 +1255,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                     type="email"
                     value={setupRecoveryEmail}
                     onChange={(e) => setSetupRecoveryEmail(e.target.value)}
-                    placeholder="tetelophokwane98@gmail.com"
+                    placeholder="admin@universalband.co.za"
                     className="w-full bg-black/60 border border-white/20 rounded-xl px-4 py-3 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15]"
                   />
                 </div>
@@ -1406,7 +1406,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
                   <p className="text-[11px] text-gray-400 mt-1 max-w-xs">
                     We will send a verification link to{' '}
                     <strong className="text-white">
-                      {setupRecoveryEmail || 'tetelophokwane98@gmail.com'}
+                      {setupRecoveryEmail || 'admin@universalband.co.za'}
                     </strong>
                     . Tap the link in the email to confirm you want to enroll your fingerprint.
                   </p>
@@ -1820,7 +1820,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
               <p>
                 We will send a verification link to{' '}
                 <strong className="text-white">
-                  {vault?.recoveryEmail || currentUser?.email || 'tetelophokwane98@gmail.com'}
+                  {vault?.recoveryEmail || currentUser?.email || 'admin@universalband.co.za'}
                 </strong>
                 . Tap the link in the email to confirm you want to enroll your fingerprint.
               </p>

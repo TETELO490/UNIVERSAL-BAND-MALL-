@@ -19,7 +19,6 @@ import {
   Calendar,
   AlertCircle,
   Sparkles,
-  Zap,
   ShieldCheck,
   Check,
   MapPin,
@@ -27,10 +26,16 @@ import {
   Compass,
   Loader2,
   Utensils,
+  Zap,
 } from 'lucide-react';
 import { LocationPickerModal } from '../modals/LocationPickerModal';
 import { MALL_FEES, calculatePlatformFee } from '../../utils/mallFees';
-import { formatGeolocationError, isBannedLocation } from '../../utils/gpsHelper';
+import {
+  formatGeolocationError,
+  isBannedLocation,
+  isValidCoordinatePair,
+  parseCoordsFromAddress,
+} from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 
@@ -54,6 +59,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
   onOrderCreated,
 }) => {
   const {
+    stores,
     carts,
     removeFromCart,
     updateCartQuantity,
@@ -63,8 +69,6 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     createMallOrder,
     currentUser,
     currentWalletBalance,
-    topUpWallet,
-    navigateTo,
     setActiveModal,
     checkIsStoreOnline,
   } = useApp();
@@ -94,12 +98,34 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     return tomorrow.toISOString().split('T')[0];
   });
   const [checkoutType, setCheckoutType] = useState<'COLLECTION' | 'DELIVERY'>('COLLECTION');
-  const [deliveryAddress, setDeliveryAddress] = useState<string>('');
+  const [deliveryAddress, setDeliveryAddress] = useState<string>(() => {
+    try {
+      return localStorage.getItem('ub_customer_delivery_address') || '';
+    } catch {
+      return '';
+    }
+  });
+  const [deliveryCoords, setDeliveryCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(() => {
+    try {
+      const saved = localStorage.getItem('ub_customer_delivery_coords');
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (isValidCoordinatePair(parsed?.lat, parsed?.lng)) {
+          return {
+            lat: parsed.lat,
+            lng: parsed.lng,
+            accuracy: typeof parsed.accuracy === 'number' ? parsed.accuracy : undefined,
+          };
+        }
+      }
+    } catch {}
+    return null;
+  });
   const [deliveryPhone, setDeliveryPhone] = useState<string>(() => {
     return currentUser?.phone || localStorage.getItem('ub_checkout_phone') || '';
   });
   
-  const [paymentMethod, setPaymentMethod] = useState<'Capitec Pay' | 'Ozow' | 'SnapScan' | 'Wallet'>('SnapScan');
+  const [paymentMethod, setPaymentMethod] = useState<'SnapScan' | 'Wallet'>('SnapScan');
   const [snapScanConfirmation, setSnapScanConfirmation] = useState<{
     orderDocId: string;
     orderNumber: string;
@@ -107,7 +133,27 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     pressedPayLabel: string;
     attempts: string[];
     snapUrl: string;
+    orderPayload: {
+      storeId: string;
+      storeName: string;
+      storeLocation: string;
+      storeOwnerId?: string;
+      storeLat?: number;
+      storeLng?: number;
+      customerPhone: string;
+      customerName: string;
+      collectionDate: string;
+      walletDeduction: number;
+      checkoutType: 'COLLECTION' | 'DELIVERY';
+      deliveryAddress?: string;
+      deliveryPhone?: string;
+      deliveryFee: number;
+      deliveryLat?: number;
+      deliveryLng?: number;
+      gpsAccuracy?: number;
+    };
   } | null>(null);
+  const snapOrderFinalizedRef = React.useRef<boolean>(false);
   const [useWalletBalance, setUseWalletBalance] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -116,8 +162,58 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
   const [isDetectingLocation, setIsDetectingLocation] = useState<boolean>(false);
   const [locationStatusMsg, setLocationStatusMsg] = useState<string | null>(null);
   const [isMapPickerOpen, setIsMapPickerOpen] = useState<boolean>(false);
+  const cartWatchIdRef = React.useRef<number | null>(null);
+  const cartGpsTimerRef = React.useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const stopCartWatch = () => {
+    if (cartWatchIdRef.current !== null && typeof navigator !== 'undefined' && navigator.geolocation) {
+      navigator.geolocation.clearWatch(cartWatchIdRef.current);
+      cartWatchIdRef.current = null;
+    }
+    if (cartGpsTimerRef.current) {
+      clearTimeout(cartGpsTimerRef.current);
+      cartGpsTimerRef.current = null;
+    }
+  };
+
+  React.useEffect(() => {
+    return () => stopCartWatch();
+  }, []);
+
+  const persistCustomerLocation = (
+    coords: { lat: number; lng: number; accuracy?: number },
+    addressLabel?: string
+  ) => {
+    setDeliveryCoords(coords);
+    (window as any).currentDeliveryLat = coords.lat;
+    (window as any).currentDeliveryLng = coords.lng;
+    try {
+      localStorage.setItem('ub_customer_delivery_coords', JSON.stringify(coords));
+      if (addressLabel) {
+        localStorage.setItem('ub_customer_delivery_address', addressLabel);
+      }
+    } catch {}
+
+    const locDocId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : 'latest';
+    try {
+      setDoc(
+        doc(db, 'customer_locations', locDocId),
+        {
+          userId: currentUser?.id || 'guest',
+          lat: coords.lat,
+          lng: coords.lng,
+          accuracy: coords.accuracy ?? null,
+          address: addressLabel || deliveryAddress || '',
+          source: 'customer_gps_lock',
+          updatedAt: Date.now(),
+        },
+        { merge: true }
+      ).catch(() => {});
+    } catch {}
+  };
 
   const handleUseCurrentLocation = async () => {
+    stopCartWatch();
     setIsDetectingLocation(true);
     setLocationStatusMsg('Checking location permission...');
 
@@ -125,102 +221,91 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     if (!perm.granted) {
       setLocationStatusMsg(perm.message || 'Please allow Location permission in device settings.');
       setIsDetectingLocation(false);
-      setDeliveryAddress('');
       return;
     }
-
-    setLocationStatusMsg('Searching REAL house... go outside, wait 20 sec...');
-    setDeliveryAddress('Searching REAL house... go outside, wait 20 sec...');
 
     if (typeof navigator === 'undefined' || !navigator.geolocation) {
       setLocationStatusMsg('GPS is not supported on this device/browser');
       setIsDetectingLocation(false);
-      setDeliveryAddress('');
       return;
     }
 
-    let cartWatchId: number | null = null;
+    setLocationStatusMsg('Locking your exact GPS location... stay still a few seconds.');
+    let bestFix: { lat: number; lng: number; accuracy: number } | null = null;
 
-    cartWatchId = navigator.geolocation.watchPosition(
+    const finalizeCustomerFix = async (lat: number, lng: number, acc: number) => {
+      stopCartWatch();
+      let realAddress = `GPS Pin (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+
+      try {
+        const revRes = await fetch(
+          `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
+          { headers: { Accept: 'application/json' } }
+        );
+        if (revRes.ok) {
+          const revData = await revRes.json();
+          if (revData && revData.display_name) {
+            const cleanParts = revData.display_name.split(',').slice(0, 3).join(',').trim();
+            if (cleanParts) {
+              realAddress = `${cleanParts} (${lat.toFixed(5)}, ${lng.toFixed(5)})`;
+            }
+          }
+        }
+      } catch {}
+
+      setDeliveryAddress(realAddress);
+      persistCustomerLocation({ lat, lng, accuracy: acc }, realAddress);
+      setLocationStatusMsg(`✅ Location locked & kept (±${Math.round(acc)}m)`);
+      setIsDetectingLocation(false);
+    };
+
+    cartGpsTimerRef.current = setTimeout(() => {
+      if (bestFix && bestFix.accuracy <= 200) {
+        void finalizeCustomerFix(bestFix.lat, bestFix.lng, bestFix.accuracy);
+      } else if (bestFix) {
+        void finalizeCustomerFix(bestFix.lat, bestFix.lng, bestFix.accuracy);
+      } else {
+        stopCartWatch();
+        setIsDetectingLocation(false);
+        setLocationStatusMsg('GPS signal slow — tap "Pick on Map" or step outside and retry.');
+      }
+    }, 10000);
+
+    cartWatchIdRef.current = navigator.geolocation.watchPosition(
       async (pos) => {
         const lat = pos.coords.latitude;
         const lng = pos.coords.longitude;
         const acc = pos.coords.accuracy;
 
-        // Block fake Gemsbokspruit location -25.3273, 28.9422
         if (isBannedLocation(lat, lng)) {
-          setLocationStatusMsg("❌ Fake location blocked - Go OUTSIDE for real GPS");
-          setDeliveryAddress('');
+          stopCartWatch();
+          setLocationStatusMsg('❌ Fake location blocked - Go OUTSIDE for real GPS');
           setIsDetectingLocation(false);
-          if (cartWatchId !== null) navigator.geolocation.clearWatch(cartWatchId);
           return;
         }
 
-        console.log("Accuracy:", pos.coords.accuracy + "m");
-        setLocationStatusMsg("Accuracy: " + Math.round(acc) + "m (Need < 25m for exact house)");
-
-        // Only save when accuracy < 25m = your real house
-        if (acc >= 25) {
-          // FAR - reject it, keep watching
-          setLocationStatusMsg(`Still NEAR ${Math.round(acc)}m - Go outside Boss, wait... (Need < 25m)`);
-          setDeliveryAddress(`Still NEAR ${Math.round(acc)}m - Go outside Boss, wait...`);
-          return; // don't save
+        if (!bestFix || acc < bestFix.accuracy) {
+          bestFix = { lat, lng, accuracy: acc };
         }
 
-        // REAL - accept it!
-        console.log("EXACT FREE:", lat, lng);
-        (window as any).currentDeliveryLat = lat;
-        (window as any).currentDeliveryLng = lng;
+        setLocationStatusMsg(`Refining GPS accuracy: ±${Math.round(acc)}m...`);
 
-        let realAddress = `(${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-
-        try {
-          const revRes = await fetch(
-            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-            { headers: { Accept: 'application/json' } }
-          );
-          if (revRes.ok) {
-            const revData = await revRes.json();
-            if (revData && revData.display_name) {
-              const cleanParts = revData.display_name.split(',').slice(0, 3).join(',').trim();
-              realAddress = `${cleanParts} (${lat.toFixed(4)}, ${lng.toFixed(4)})`;
-            }
-          }
-        } catch (_) {}
-
-        setDeliveryAddress(realAddress);
-        setLocationStatusMsg("✅ EXACT FREE HOUSE " + Math.round(acc) + "m");
-        setIsDetectingLocation(false);
-
-        // Save lat,lng to Firebase here
-        try {
-          setDoc(doc(db, 'customer_locations', 'latest'), {
-            lat,
-            lng,
-            accuracy: acc,
-            address: realAddress,
-            source: 'exact_free_gps',
-            updatedAt: Date.now(),
-          }, { merge: true });
-        } catch (_) {}
-
-        if (cartWatchId !== null) {
-          navigator.geolocation.clearWatch(cartWatchId);
-          cartWatchId = null;
+        if (acc <= 25) {
+          await finalizeCustomerFix(lat, lng, acc);
         }
       },
       async (err) => {
+        stopCartWatch();
         const friendlyMsg = formatGeolocationError(err);
-        console.warn("GPS notice on checkout:", friendlyMsg);
-
-        setLocationStatusMsg(`📍 GPS unavailable (${friendlyMsg}). Tap "Pick on Map" or type your delivery address.`);
+        console.warn('GPS notice on checkout:', friendlyMsg);
+        setLocationStatusMsg(`📍 GPS unavailable (${friendlyMsg}). Tap "Pick on Map" or retry outside.`);
         setIsMapPickerOpen(true);
         setIsDetectingLocation(false);
       },
       {
         enableHighAccuracy: true,
         maximumAge: 0,
-        timeout: 30000
+        timeout: 25000,
       }
     );
   };
@@ -309,43 +394,60 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
     if (paymentMethod === 'Wallet' && currentWalletBalance < total) {
       setErrorMessage(
-        `Insufficient wallet balance (Need R${total.toFixed(2)}, available R${currentWalletBalance.toFixed(2)}). Select Capitec Pay, Ozow, or PayShap to pay with Wallet + Gateway.`
+        `Insufficient wallet balance (Need R${total.toFixed(2)}, available R${currentWalletBalance.toFixed(2)}). Top up your wallet or select Pay with SnapScan.`
       );
       return;
     }
 
     setIsSubmitting(true);
-    let toppedUpExternal = 0;
     try {
       localStorage.setItem('ub_checkout_phone', cleanPhone);
 
       const chosenDate = collectionDateType === 'Today' ? 'Today' : scheduledDate;
 
-      let realLoc: { lat: number; lng: number; accuracy: number; address?: string } | null = null;
+      let realLoc: { lat: number; lng: number; accuracy?: number; address?: string } | null = null;
       if (checkoutType === 'DELIVERY') {
-        try {
-          realLoc = await getRealLocationForOrder();
-        } catch (_) {}
+        if (deliveryCoords && isValidCoordinatePair(deliveryCoords.lat, deliveryCoords.lng)) {
+          realLoc = {
+            lat: deliveryCoords.lat,
+            lng: deliveryCoords.lng,
+            accuracy: deliveryCoords.accuracy,
+            address: deliveryAddress,
+          };
+        } else {
+          const parsedFromAddr = parseCoordsFromAddress(deliveryAddress);
+          if (parsedFromAddr) {
+            realLoc = { lat: parsedFromAddr.lat, lng: parsedFromAddr.lng, address: deliveryAddress };
+          } else {
+            try {
+              const fresh = await getRealLocationForOrder();
+              if (fresh && isValidCoordinatePair(fresh.lat, fresh.lng)) {
+                realLoc = fresh;
+                persistCustomerLocation({ lat: fresh.lat, lng: fresh.lng, accuracy: fresh.accuracy }, deliveryAddress);
+              }
+            } catch (_) {}
+          }
+        }
+
+        if (!realLoc || !isValidCoordinatePair(realLoc.lat, realLoc.lng)) {
+          setErrorMessage('Please tap "Use Current Location" or "Pick on Map" so your exact GPS coordinates are saved for the driver.');
+          setIsSubmitting(false);
+          return;
+        }
       }
 
-      // Direct Instant Payment handling / Split payment top-up (only after all pre-checks & GPS complete)
-      if (externalAmount > 0) {
-        const topUpMemo = walletDeduction > 0
-          ? `${paymentMethod} Split Payment (Wallet R${walletDeduction.toFixed(2)} + ${paymentMethod} R${externalAmount.toFixed(2)})`
-          : `${paymentMethod} Direct Checkout`;
-        await topUpWallet(externalAmount, topUpMemo);
-        toppedUpExternal = externalAmount;
-      }
-
-      const res = await createMallOrder({
+      const hostStore = stores.find((s) => s.id === storeId);
+      const orderPayload = {
         storeId,
         storeName,
-        storeLocation: storeLocation || 'Universal Band Mall',
-        storeOwnerId,
+        storeLocation: storeLocation || hostStore?.location || 'Universal Band Mall',
+        storeOwnerId: storeOwnerId || hostStore?.ownerId,
+        storeLat: isValidCoordinatePair(hostStore?.lat, hostStore?.lng) ? hostStore?.lat : undefined,
+        storeLng: isValidCoordinatePair(hostStore?.lat, hostStore?.lng) ? hostStore?.lng : undefined,
         customerPhone: cleanPhone,
         customerName: customerName.trim() || currentUser?.name || 'Customer',
         collectionDate: chosenDate,
-        paymentMethod: 'wallet',
+        walletDeduction,
         checkoutType,
         deliveryAddress: checkoutType === 'DELIVERY' ? (realLoc?.address || deliveryAddress) : undefined,
         deliveryPhone: checkoutType === 'DELIVERY' ? deliveryPhone : undefined,
@@ -353,16 +455,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         deliveryLat: realLoc?.lat,
         deliveryLng: realLoc?.lng,
         gpsAccuracy: realLoc?.accuracy,
-      });
-
-      if (!res.success || !res.order) {
-        if (toppedUpExternal > 0) {
-          await topUpWallet(-toppedUpExternal, 'Checkout Failed Rollback');
-        }
-        setErrorMessage(res.error || 'Failed to place order. Please try again.');
-        setIsSubmitting(false);
-        return;
-      }
+      };
 
       if (paymentMethod === 'SnapScan') {
         const payRands = externalAmount > 0 ? externalAmount : total;
@@ -370,7 +463,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           totalRands: payRands,
           storeId,
           storeName,
-          customerName: customerName.trim() || currentUser?.name || 'Customer',
+          customerName: orderPayload.customerName,
           customerPhone: cleanPhone,
         });
         const paymentRes = await createSnapScanPayment({
@@ -381,6 +474,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           setErrorMessage(paymentRes.error || 'SnapScan is not configured yet.');
           return;
         }
+        snapOrderFinalizedRef.current = false;
         openSnapScanLink(paymentRes.paymentUrl);
         setSnapScanConfirmation({
           orderDocId: snapRecord.id,
@@ -389,7 +483,35 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           pressedPayLabel: snapRecord.pressedPayLabel,
           attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
           snapUrl: paymentRes.paymentUrl,
+          orderPayload,
         });
+        return;
+      }
+
+      const res = await createMallOrder({
+        storeId: orderPayload.storeId,
+        storeName: orderPayload.storeName,
+        storeLocation: orderPayload.storeLocation,
+        storeOwnerId: orderPayload.storeOwnerId,
+        storeLat: orderPayload.storeLat,
+        storeLng: orderPayload.storeLng,
+        customerPhone: orderPayload.customerPhone,
+        customerName: orderPayload.customerName,
+        collectionDate: orderPayload.collectionDate,
+        paymentMethod: 'wallet',
+        walletAmountToDeduct: total,
+        checkoutType: orderPayload.checkoutType,
+        deliveryAddress: orderPayload.deliveryAddress,
+        deliveryPhone: orderPayload.deliveryPhone,
+        deliveryFee: orderPayload.deliveryFee,
+        deliveryLat: orderPayload.deliveryLat,
+        deliveryLng: orderPayload.deliveryLng,
+        gpsAccuracy: orderPayload.gpsAccuracy,
+      });
+
+      if (!res.success || !res.order) {
+        setErrorMessage(res.error || 'Failed to place order. Please try again.');
+        setIsSubmitting(false);
         return;
       }
 
@@ -398,9 +520,6 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         onOrderCreated(res.order);
       }
     } catch (err: any) {
-      if (toppedUpExternal > 0) {
-        await topUpWallet(-toppedUpExternal, 'Checkout Error Rollback').catch(() => {});
-      }
       setErrorMessage(err?.message || 'Error processing checkout.');
     } finally {
       setIsSubmitting(false);
@@ -427,6 +546,41 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 }
               : prev
           );
+        }}
+        onPaymentSuccess={async () => {
+          if (snapOrderFinalizedRef.current) return;
+          snapOrderFinalizedRef.current = true;
+          const p = snapScanConfirmation.orderPayload;
+          const res = await createMallOrder({
+            storeId: p.storeId,
+            storeName: p.storeName,
+            storeLocation: p.storeLocation,
+            storeOwnerId: p.storeOwnerId,
+            storeLat: p.storeLat,
+            storeLng: p.storeLng,
+            customerPhone: p.customerPhone,
+            customerName: p.customerName,
+            collectionDate: p.collectionDate,
+            paymentMethod: 'snapscan',
+            walletAmountToDeduct: p.walletDeduction,
+            checkoutType: p.checkoutType,
+            deliveryAddress: p.deliveryAddress,
+            deliveryPhone: p.deliveryPhone,
+            deliveryFee: p.deliveryFee,
+            deliveryLat: p.deliveryLat,
+            deliveryLng: p.deliveryLng,
+            gpsAccuracy: p.gpsAccuracy,
+          });
+          if (res.success && res.order) {
+            setSnapScanConfirmation(null);
+            onClose();
+            if (onOrderCreated) {
+              onOrderCreated(res.order);
+            }
+          } else {
+            snapOrderFinalizedRef.current = false;
+            setErrorMessage(res.error || 'Could not finalize order after SnapScan payment.');
+          }
         }}
         onClose={() => {
           setSnapScanConfirmation(null);
@@ -907,43 +1061,9 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                     required
                     value={deliveryAddress}
                     onChange={(e) => setDeliveryAddress(e.target.value)}
-                    placeholder="e.g. 123 Main St, Seshego, Polokwane"
+                    placeholder="Enter street address or tap Use Current Location"
                     className="w-full bg-white border-2 border-gray-300 focus:border-[#D32F2F] rounded-xl px-3.5 py-2.5 text-xs text-gray-900 font-bold transition shadow-xs"
                   />
-
-                  {/* 1-Tap Quick Delivery Area Chips (No Typing Required) */}
-                  <div className="pt-0.5">
-                    <span className="text-[10px] font-extrabold text-gray-500 uppercase tracking-wider block mb-1">
-                      ⚡ Quick Delivery Areas (Tap to fill):
-                    </span>
-                    <div className="flex flex-wrap gap-1.5">
-                      {[
-                        { label: '🏢 Polokwane CBD', val: 'Polokwane CBD, Limpopo (-23.9045, 29.4688)' },
-                        { label: '🏘️ Seshego', val: 'Seshego, Polokwane (-23.8569, 29.3905)' },
-                        { label: '🎓 Mankweng (Turfloop)', val: 'Mankweng / Turfloop (-23.8967, 29.7289)' },
-                        { label: '🏡 Flora Park', val: 'Flora Park, Polokwane (-23.9161, 29.4820)' },
-                        { label: '🛍️ Mall of the North', val: 'Mall of the North, Bendor (-23.8825, 29.4975)' },
-                        { label: '🏙️ Polokwane Extensions', val: 'Polokwane Extensions (-23.9010, 29.4650)' },
-                      ].map((chip) => (
-                        <button
-                          key={chip.label}
-                          type="button"
-                          onClick={() => {
-                            setDeliveryAddress(chip.val);
-                            setLocationStatusMsg(`📍 Selected: ${chip.label}`);
-                            setTimeout(() => setLocationStatusMsg(null), 3000);
-                          }}
-                          className={`px-2 py-1 rounded-lg border text-[10px] font-bold transition cursor-pointer active:scale-95 ${
-                            deliveryAddress.includes(chip.label.split(' ')[1] || '')
-                              ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-xs'
-                              : 'bg-white border-gray-200 hover:border-[#0D47A1] hover:bg-blue-50 text-gray-700'
-                          }`}
-                        >
-                          {chip.label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
 
                   <div>
                     <label className="text-xs font-black text-gray-800 flex items-center justify-between mb-1">
@@ -1001,7 +1121,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 </p>
               </div>
 
-              {/* Payment Method Selector (Capitec Pay / Ozow / PayShap / Wallet) */}
+              {/* Payment Method Selector (SnapScan / Wristband Wallet) */}
               <div className="bg-gray-50 rounded-2xl p-3.5 border border-gray-200 space-y-2.5">
                 <label className="text-xs font-black text-gray-800 flex items-center justify-between">
                   <span>Checkout Payment Method</span>
@@ -1011,42 +1131,28 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('Capitec Pay')}
-                    className={`p-2 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
-                      paymentMethod === 'Capitec Pay'
+                    onClick={() => setPaymentMethod('SnapScan')}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
+                      paymentMethod === 'SnapScan'
                         ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
                         : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
                     }`}
                   >
-                    <div className="text-[11px] font-black flex items-center gap-1">
-                      <Zap className="w-3.5 h-3.5 text-red-400 fill-red-400" />
-                      <span>Capitec Pay</span>
+                    <div>
+                      <div className="text-[11px] font-black flex items-center gap-1.5">
+                        <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
+                        <span>SnapScan</span>
+                      </div>
+                      <span className="text-[9px] opacity-80 block mt-0.5">
+                        Instant QR &amp; App Payment
+                      </span>
                     </div>
-                    <span className="text-[9px] opacity-80 mt-0.5">Instant Capitec App</span>
                   </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('Ozow')}
-                    className={`p-2 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
-                      paymentMethod === 'Ozow'
-                        ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
-                        : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    <div className="text-[11px] font-black flex items-center gap-1">
-                      <CreditCard className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Ozow EFT</span>
-                    </div>
-                    <span className="text-[9px] opacity-80 mt-0.5">Instant Bank Transfer</span>
-                  </button>
-
-
 
                   <button
                     type="button"
                     onClick={() => setPaymentMethod('Wallet')}
-                    className={`p-2 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex flex-col justify-between ${
                       paymentMethod === 'Wallet'
                         ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
                         : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
@@ -1058,29 +1164,6 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                     </div>
                     <span className="text-[9px] opacity-80 mt-0.5">
                       R{currentWalletBalance.toFixed(2)} available
-                    </span>
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => setPaymentMethod('SnapScan')}
-                    className={`col-span-2 p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
-                      paymentMethod === 'SnapScan'
-                        ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
-                        : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
-                    }`}
-                  >
-                    <div>
-                      <div className="text-[11px] font-black flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>Pay with SnapScan</span>
-                      </div>
-                      <span className="text-[9px] opacity-80 block mt-0.5">
-                        Opens SnapScan app / browser with locked amount
-                      </span>
-                    </div>
-                    <span className="text-xs font-black font-mono">
-                      R{(externalAmount > 0 ? externalAmount : total).toFixed(2)}
                     </span>
                   </button>
                 </div>
@@ -1238,9 +1321,15 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         isOpen={isMapPickerOpen}
         onClose={() => setIsMapPickerOpen(false)}
         initialAddress={deliveryAddress}
-        onSelectLocation={(selectedAddress) => {
+        initialCoords={deliveryCoords || undefined}
+        onSelectLocation={(selectedAddress, coords) => {
           setDeliveryAddress(selectedAddress);
-          setLocationStatusMsg('📍 Delivery location confirmed on map!');
+          if (coords && isValidCoordinatePair(coords.lat, coords.lng)) {
+            persistCustomerLocation({ lat: coords.lat, lng: coords.lng }, selectedAddress);
+            setLocationStatusMsg(`📍 Map location saved (${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)})`);
+          } else {
+            setLocationStatusMsg('📍 Delivery location confirmed on map!');
+          }
           setTimeout(() => setLocationStatusMsg(null), 4000);
         }}
       />

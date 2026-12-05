@@ -74,7 +74,6 @@ export const StoreDetailPage: React.FC = () => {
     currentUser,
     navigateTo,
     setSelectedBuyingEvent,
-    topUpWallet,
     setActiveModal,
     addNewEvent,
     updateEvent,

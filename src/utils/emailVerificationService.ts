@@ -113,7 +113,7 @@ export function isUserVerified(email?: string | null, firebaseUser?: User | null
 
   // Whitelist Master Admin & Owner emails
   if (
-    cleanEmail === 'tetelophokwane98@gmail.com'
+    cleanEmail === 'admin@universalband.co.za'
   ) {
     return true;
   }

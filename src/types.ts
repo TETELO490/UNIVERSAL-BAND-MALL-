@@ -475,7 +475,7 @@ export interface MallOrder {
   platformFee: number;
   total: number;
   
-  // New Delivery Fields
+  // Delivery & Live GPS Coordinate Fields
   collectionMethod: 'COLLECTION' | 'DELIVERY';
   deliveryAddress?: string;
   deliveryPhone?: string;
@@ -483,12 +483,17 @@ export interface MallOrder {
   deliveryLat?: number;
   deliveryLng?: number;
   gpsAccuracy?: number;
+  storeLat?: number;
+  storeLng?: number;
   vendorLat?: number;
   vendorLng?: number;
   vendorName?: string;
   customerLat?: number;
   customerLng?: number;
   customerAddress?: string;
+  driverLat?: number;
+  driverLng?: number;
+  driverLocationUpdatedAt?: string;
   orderAmount?: number;
   deliveryDriverId?: string;
   deliveryDriverName?: string;

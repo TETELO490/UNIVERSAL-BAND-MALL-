@@ -96,7 +96,7 @@ export function buildSnapScanUrl(
 
 export interface SnapScanPublicConfig {
   snapCode: string;
-  mode: 'demo' | 'live';
+  mode: 'manual' | 'live';
   qrImageUrl: string;
 }
 
@@ -109,7 +109,12 @@ export async function getSnapScanPublicConfig(): Promise<SnapScanPublicConfig> {
     if (snap.exists()) {
       const data = snap.data();
       const snapCode = String(data?.snapCode || '').trim();
-      const mode = data?.mode === 'demo' ? 'demo' : (snapCode ? 'live' : 'demo');
+      const mode: 'manual' | 'live' =
+        data?.mode === 'manual' || data?.mode === 'demo'
+          ? 'manual'
+          : snapCode
+          ? 'live'
+          : 'manual';
       return {
         snapCode,
         mode,
@@ -195,15 +200,21 @@ export async function checkSnapScanPaymentStatus(
 }
 
 /**
- * Creates a SnapScan payment URL for any order amount.
- * In Demo/Manual mode, falls back to a demo SnapScan QR payload if no SnapCode is saved yet.
+ * Creates a SnapScan payment URL using the configured Online Merchant ID / SnapCode.
  */
 export async function createSnapScanPayment(params: {
   amountInRands: number;
   orderNumber: string;
 }): Promise<{ success: boolean; paymentUrl?: string; error?: string }> {
   const pub = await getSnapScanPublicConfig();
-  const snapCode = pub.snapCode || (await getPublicSnapCode()) || 'DEMO-SNAPSCAN';
+  const snapCode = (pub.snapCode || (await getPublicSnapCode())).trim();
+
+  if (!snapCode) {
+    return {
+      success: false,
+      error: 'SnapScan Merchant ID / SnapCode is not configured yet in Admin Settings.',
+    };
+  }
 
   const paymentUrl = buildSnapScanUrl(params.amountInRands, params.orderNumber, snapCode);
   return {

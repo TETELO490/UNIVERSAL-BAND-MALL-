@@ -23,16 +23,11 @@ export const WalletModal: React.FC = () => {
     setActiveModal,
     navigateTo,
     walletTransactions,
-    tymebankPayshapNumber,
   } = useApp();
-
-  // Real Amount state
-  const [amount, setAmount] = useState<string>('70');
 
   // Sub-view only for OneVoucher
   const [showOneVoucherModal, setShowOneVoucherModal] = useState<boolean>(false);
 
-  const [customAmount, setCustomAmount] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [successMessage, setSuccessMessage] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
@@ -42,8 +37,6 @@ export const WalletModal: React.FC = () => {
   const [voucherAmount, setVoucherAmount] = useState<number>(100);
   const [onevoucherApiUrl, setOnevoucherApiUrl] = useState<string>('');
   const [onevoucherApiKey, setOnevoucherApiKey] = useState<string>('');
-
-  const quickAmounts = [50, 70, 100, 200, 500, 3000];
 
   // Synchronized canonical current balance
   const displayBalance = currentWalletBalance;
@@ -360,29 +353,6 @@ export const WalletModal: React.FC = () => {
             All payments are processed through secure, encrypted merchant gateways. Your financial data is protected.
           </p>
         </div>
-        </div>
-
-        {/* Quick Amount Presets */}
-        <div className="mb-4 pt-3 border-t border-white/5">
-          <label className="text-[11px] font-bold text-gray-400 uppercase tracking-wider block mb-2">
-            Quick Amount Preset (Card)
-          </label>
-          <div className="grid grid-cols-4 gap-1.5">
-            {quickAmounts.map((amt) => (
-              <button
-                key={amt}
-                type="button"
-                onClick={() => setAmount(String(amt))}
-                className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                  amount === String(amt)
-                    ? 'bg-[#00C3F7] text-black border-[#00C3F7]'
-                    : 'bg-[#242424] hover:bg-[#FACC15] hover:text-black text-white border-white/5'
-                }`}
-              >
-                R{amt}
-              </button>
-            ))}
-          </div>
         </div>
 
 

@@ -49,7 +49,6 @@ async function startServer() {
 
   const SERVER_ADMIN_EMAILS = new Set(
     [
-      'tetelophokwane98@gmail.com',
       'admin@universalband.co.za',
       'admin@ub.co.za',
       ...String(process.env.VITE_ADMIN_EMAILS || process.env.ADMIN_EMAILS || '')
@@ -59,79 +58,6 @@ async function startServer() {
     ]
   );
 
-  // Ephemeral fallback signing key when ADMIN_SESSION_SECRET is not set in env
-  const ADMIN_SESSION_SECRET =
-    String(process.env.ADMIN_SESSION_SECRET || '').trim() ||
-    crypto.randomBytes(32).toString('hex');
-
-  interface ClaimedAdminCredential {
-    email: string;
-    salt: string;
-    hash: string;
-    claimedAt: string;
-  }
-  const claimedAdminCredentials = new Map<string, ClaimedAdminCredential>();
-
-  const constantTimeEqualString = (a: string, b: string): boolean => {
-    const hashA = crypto.createHash('sha256').update(a).digest();
-    const hashB = crypto.createHash('sha256').update(b).digest();
-    return crypto.timingSafeEqual(hashA, hashB);
-  };
-
-  const hashPasswordScrypt = (password: string, saltHex?: string) => {
-    const salt = saltHex || crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(password, salt, 64).toString('hex');
-    return { salt, hash: derived };
-  };
-
-  const signAdminToken = (email: string): string => {
-    const payload = Buffer.from(
-      JSON.stringify({
-        sub: email,
-        role: 'Admin',
-        iat: Date.now(),
-        exp: Date.now() + 8 * 60 * 60 * 1000,
-      })
-    ).toString('base64url');
-    const sig = crypto
-      .createHmac('sha256', ADMIN_SESSION_SECRET)
-      .update(payload)
-      .digest('base64url');
-    return `ubadm.${payload}.${sig}`;
-  };
-
-  const verifyAdminToken = (token: string): { id: string; email: string; isAdmin: boolean } | null => {
-    if (!token.startsWith('ubadm.')) return null;
-    const parts = token.split('.');
-    if (parts.length !== 3) return null;
-    const payload = parts[1];
-    const sig = parts[2];
-    const expectedSig = crypto
-      .createHmac('sha256', ADMIN_SESSION_SECRET)
-      .update(payload)
-      .digest('base64url');
-    if (sig.length !== expectedSig.length) return null;
-    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expectedSig))) {
-      return null;
-    }
-    try {
-      const parsed = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'));
-      const email = String(parsed?.sub || '').trim().toLowerCase();
-      const exp = Number(parsed?.exp || 0);
-      if (!email || !SERVER_ADMIN_EMAILS.has(email) || Date.now() > exp) {
-        return null;
-      }
-      const idSuffix = crypto.createHash('sha256').update(email).digest('hex').slice(0, 12);
-      return {
-        id: `admin_${idSuffix}`,
-        email,
-        isAdmin: true,
-      };
-    } catch {
-      return null;
-    }
-  };
-
   const verifyCallerSession = async (
     req: express.Request
   ): Promise<{ id: string; email: string; isAdmin: boolean } | null> => {
@@ -139,10 +65,6 @@ async function startServer() {
     if (!authHeader.toLowerCase().startsWith('bearer ')) return null;
     const token = authHeader.slice(7).trim();
     if (!token) return null;
-
-    if (token.startsWith('ubadm.')) {
-      return verifyAdminToken(token);
-    }
 
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return null;
 
@@ -169,143 +91,6 @@ async function startServer() {
       return null;
     }
   };
-
-  app.get('/api/admin/auth/status', (_req, res) => {
-    const envConfigured = Boolean(String(process.env.ADMIN_PASSCODE || '').trim());
-    const claimed = claimedAdminCredentials.size > 0;
-    res.json({
-      success: true,
-      envConfigured,
-      claimed,
-      needsClaim: !envConfigured && !claimed,
-    });
-  });
-
-  app.post('/api/admin/auth/claim', (req, res) => {
-    const envPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
-    if (envPasscode) {
-      res.status(409).json({
-        success: false,
-        error: 'An admin passcode is already configured on the server. Please log in instead.',
-      });
-      return;
-    }
-    if (claimedAdminCredentials.size > 0) {
-      res.status(409).json({
-        success: false,
-        error: 'Admin access has already been claimed. Please log in with your claimed password.',
-      });
-      return;
-    }
-
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
-
-    if (!email || !SERVER_ADMIN_EMAILS.has(email)) {
-      res.status(403).json({
-        success: false,
-        error: 'This email is not authorized for admin access.',
-      });
-      return;
-    }
-    if (password.length < 6) {
-      res.status(400).json({
-        success: false,
-        error: 'Password must be at least 6 characters long.',
-      });
-      return;
-    }
-
-    const { salt, hash } = hashPasswordScrypt(password);
-    claimedAdminCredentials.set(email, {
-      email,
-      salt,
-      hash,
-      claimedAt: new Date().toISOString(),
-    });
-
-    const token = signAdminToken(email);
-    const displayName = email === 'tetelophokwane98@gmail.com' ? 'Tetelo Phokwane' : 'System Admin';
-
-    res.json({
-      success: true,
-      token,
-      user: {
-        id: 'user_admin',
-        email,
-        name: displayName,
-        role: 'Admin',
-      },
-    });
-  });
-
-  app.post('/api/admin/auth/login', (req, res) => {
-    const email = String(req.body?.email || '').trim().toLowerCase();
-    const password = String(req.body?.password || '');
-
-    if (!email || !SERVER_ADMIN_EMAILS.has(email)) {
-      res.status(403).json({
-        success: false,
-        error: 'This email is not authorized for admin access.',
-      });
-      return;
-    }
-    if (!password) {
-      res.status(400).json({
-        success: false,
-        error: 'Please enter your admin password.',
-      });
-      return;
-    }
-
-    const envPasscode = String(process.env.ADMIN_PASSCODE || '').trim();
-    if (envPasscode) {
-      if (!constantTimeEqualString(password, envPasscode)) {
-        res.status(401).json({
-          success: false,
-          error: 'Invalid admin password.',
-        });
-        return;
-      }
-    } else {
-      const claimed = claimedAdminCredentials.get(email);
-      if (!claimed) {
-        res.status(403).json({
-          success: false,
-          needsClaim: claimedAdminCredentials.size === 0,
-          error:
-            claimedAdminCredentials.size === 0
-              ? 'No admin password claimed yet. Set your admin password first.'
-              : 'Invalid admin credentials.',
-        });
-        return;
-      }
-      const { hash } = hashPasswordScrypt(password, claimed.salt);
-      const bufA = Buffer.from(hash, 'hex');
-      const bufB = Buffer.from(claimed.hash, 'hex');
-      if (bufA.length !== bufB.length || !crypto.timingSafeEqual(bufA, bufB)) {
-        res.status(401).json({
-          success: false,
-          error: 'Invalid admin password.',
-        });
-        return;
-      }
-    }
-
-    const token = signAdminToken(email);
-    const displayName = email === 'tetelophokwane98@gmail.com' ? 'Tetelo Phokwane' : 'System Admin';
-
-    res.json({
-      success: true,
-      token,
-      user: {
-        id: 'user_admin',
-        email,
-        name: displayName,
-        role: 'Admin',
-      },
-    });
-  });
 
   // Creates a fresh dynamic SnapScan checkout URL for any order amount using the saved SnapCode
   app.post('/api/snapscan/create-payment', async (req, res) => {

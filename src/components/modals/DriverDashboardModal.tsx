@@ -1,8 +1,10 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MallOrder } from '../../types';
 import { resolveDeliveryFee } from '../../utils/mallFees';
 import { normalizePhoneDigits } from '../../utils/customerQr';
+import { isBannedLocation, isValidCoordinatePair, parseCoordsFromAddress } from '../../utils/gpsHelper';
+import { ensureLocationPermission } from '../../utils/nativePermissions';
 import Scanner from '../Scanner';
 import { DriverMapModal } from './DriverMapModal';
 import { QRCodeSVG } from 'qrcode.react';
@@ -32,8 +34,10 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
   const {
     currentUser,
     currentWalletBalance,
+    stores,
     mallOrders,
     acceptOrder,
+    updateDriverOrderLocation,
     verifyCustomerDelivery,
     confirmCustomerDeliveryComplete,
   } = useApp();
@@ -63,11 +67,30 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
     message: string;
   } | null>(null);
 
-  // Map state
+  // Map state & live 5-second driver coords
   const [showMapModal, setShowMapModal] = useState<boolean>(false);
-  const [mapTargetOrder, setMapTargetOrder] = useState<MallOrder | null>(null);
+  const [mapTargetOrderId, setMapTargetOrderId] = useState<string | null>(null);
+  const [liveDriverGps, setLiveDriverGps] = useState<{ lat: number; lng: number } | null>(null);
 
-  if (!isOpen) return null;
+  // Resolve exact Store & Customer GPS coordinates from order + registered store record
+  const resolveOrderEndpoints = (ord: MallOrder) => {
+    const hostStore = stores.find((s) => s.id === ord.storeId);
+    const storeLatCandidate = ord.storeLat ?? ord.vendorLat ?? hostStore?.lat;
+    const storeLngCandidate = ord.storeLng ?? ord.vendorLng ?? hostStore?.lng;
+    const hasStore = isValidCoordinatePair(storeLatCandidate, storeLngCandidate);
+
+    const parsedAddr = parseCoordsFromAddress(ord.deliveryAddress || ord.customerAddress);
+    const customerLatCandidate = ord.deliveryLat ?? ord.customerLat ?? parsedAddr?.lat;
+    const customerLngCandidate = ord.deliveryLng ?? ord.customerLng ?? parsedAddr?.lng;
+    const hasCustomer = isValidCoordinatePair(customerLatCandidate, customerLngCandidate);
+
+    return {
+      storeLat: hasStore ? (storeLatCandidate as number) : undefined,
+      storeLng: hasStore ? (storeLngCandidate as number) : undefined,
+      customerLat: hasCustomer ? (customerLatCandidate as number) : undefined,
+      customerLng: hasCustomer ? (customerLngCandidate as number) : undefined,
+    };
+  };
 
   const currentDriverId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
   const normalizedDriverPhone = normalizePhoneDigits(driverPhone || currentUser?.phone || '');
@@ -102,6 +125,41 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
       )
     : undefined;
 
+  // Background 5-second live GPS tracking whenever this driver has an active delivery run
+  useEffect(() => {
+    if (!isOpen || !activeDelivery?.id) return;
+
+    let cancelled = false;
+    let intervalId: ReturnType<typeof setInterval> | null = null;
+
+    const pushGpsUpdate = () => {
+      if (cancelled || typeof navigator === 'undefined' || !navigator.geolocation) return;
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          const lat = pos.coords.latitude;
+          const lng = pos.coords.longitude;
+          if (cancelled || isBannedLocation(lat, lng) || !isValidCoordinatePair(lat, lng)) return;
+          setLiveDriverGps({ lat, lng });
+          void updateDriverOrderLocation(activeDelivery.id, { lat, lng });
+        },
+        () => {},
+        { enableHighAccuracy: true, timeout: 4500, maximumAge: 0 }
+      );
+    };
+
+    void (async () => {
+      const perm = await ensureLocationPermission();
+      if (!perm.granted || cancelled) return;
+      pushGpsUpdate();
+      intervalId = setInterval(pushGpsUpdate, 5000);
+    })();
+
+    return () => {
+      cancelled = true;
+      if (intervalId) clearInterval(intervalId);
+    };
+  }, [isOpen, activeDelivery?.id]);
+
   // 3. Completed deliveries: strictly by this driver
   const completedDeliveries = currentDriverId
     ? mallOrders.filter(
@@ -114,7 +172,7 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
 
   const totalEarnings = completedDeliveries.reduce((sum, o) => sum + resolveDeliveryFee(o.deliveryFee), 0);
 
-  // Handle Driver Accepts Order
+  // Handle Driver Accepts / Confirms Pickup
   const handleAcceptOrder = async (order: MallOrder) => {
     setActionNotice(null);
     if (!currentDriverId) {
@@ -132,16 +190,42 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
       });
       return;
     }
+
+    // Grab current driver coordinates right away if available so route renders Driver -> Shop -> Customer immediately
+    let initialCoords = liveDriverGps;
+    if (!initialCoords && typeof navigator !== 'undefined' && navigator.geolocation) {
+      initialCoords = await new Promise<{ lat: number; lng: number } | null>((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            const { latitude: lat, longitude: lng } = pos.coords;
+            if (!isBannedLocation(lat, lng) && isValidCoordinatePair(lat, lng)) {
+              setLiveDriverGps({ lat, lng });
+              resolve({ lat, lng });
+            } else {
+              resolve(null);
+            }
+          },
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 2500, maximumAge: 0 }
+        );
+      });
+    }
+
     const res = await acceptOrder(order.id, {
       id: currentDriverId,
       name: driverName.trim(),
       phone: driverPhone.trim(),
       plate: driverPlate.trim(),
+      lat: initialCoords?.lat,
+      lng: initialCoords?.lng,
     });
 
     if (res.success) {
       setActionNotice({ success: true, message: res.message });
       setActiveTab('active');
+      // Immediately open the Leaflet route map (Driver -> Shop -> Customer) right away
+      setMapTargetOrderId((res.order || order).id);
+      setShowMapModal(true);
     } else {
       setActionNotice({ success: false, message: res.message });
     }
@@ -186,6 +270,13 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
     if (!manualPinInput.trim()) return;
     await handleCustomerScanVerified(manualPinInput.trim());
   };
+
+  if (!isOpen) return null;
+
+  const liveMapOrder = mapTargetOrderId
+    ? mallOrders.find((o) => o.id === mapTargetOrderId) || activeDelivery
+    : activeDelivery;
+  const liveMapEndpoints = liveMapOrder ? resolveOrderEndpoints(liveMapOrder) : null;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
@@ -538,22 +629,30 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
 
                     {/* Navigation Buttons */}
                     <div className="grid grid-cols-2 gap-2">
-                      <a
-                        href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                          activeDelivery.storeLocation || activeDelivery.storeName || 'Universal Band Mall'
-                        )}`}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="py-2.5 px-3 bg-[#D32F2F] text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
-                      >
-                        <Navigation className="w-3.5 h-3.5" />
-                        <span>Navigate (Maps)</span>
-                      </a>
+                      {(() => {
+                        const ep = resolveOrderEndpoints(activeDelivery);
+                        const shopDirUrl = ep.storeLat != null && ep.storeLng != null
+                          ? `https://www.google.com/maps/dir/?api=1&destination=${ep.storeLat},${ep.storeLng}`
+                          : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                              activeDelivery.storeLocation || activeDelivery.storeName || 'Universal Band Mall'
+                            )}`;
+                        return (
+                          <a
+                            href={shopDirUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="py-2.5 px-3 bg-[#D32F2F] text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                          >
+                            <Navigation className="w-3.5 h-3.5" />
+                            <span>Navigate (Maps)</span>
+                          </a>
+                        );
+                      })()}
 
                       <button
                         type="button"
                         onClick={() => {
-                          setMapTargetOrder(activeDelivery);
+                          setMapTargetOrderId(activeDelivery.id);
                           setShowMapModal(true);
                         }}
                         className="py-2.5 px-3 bg-gray-900 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
@@ -630,22 +729,30 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
 
                       {/* Navigation Buttons to Customer */}
                       <div className="grid grid-cols-2 gap-2 pt-1">
-                        <a
-                          href={`https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
-                            activeDelivery.deliveryAddress || activeDelivery.storeLocation || ''
-                          )}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="py-2.5 px-3 bg-[#10B981] hover:bg-emerald-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
-                        >
-                          <Navigation className="w-3.5 h-3.5" />
-                          <span>Navigate to Customer</span>
-                        </a>
+                        {(() => {
+                          const ep = resolveOrderEndpoints(activeDelivery);
+                          const custDirUrl = ep.customerLat != null && ep.customerLng != null
+                            ? `https://www.google.com/maps/dir/?api=1&destination=${ep.customerLat},${ep.customerLng}`
+                            : `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(
+                                activeDelivery.deliveryAddress || activeDelivery.storeLocation || ''
+                              )}`;
+                          return (
+                            <a
+                              href={custDirUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="py-2.5 px-3 bg-[#10B981] hover:bg-emerald-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer shadow-sm"
+                            >
+                              <Navigation className="w-3.5 h-3.5" />
+                              <span>Navigate to Customer</span>
+                            </a>
+                          );
+                        })()}
 
                         <button
                           type="button"
                           onClick={() => {
-                            setMapTargetOrder(activeDelivery);
+                            setMapTargetOrderId(activeDelivery.id);
                             setShowMapModal(true);
                           }}
                           className="py-2.5 px-3 bg-gray-900 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
@@ -848,17 +955,25 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
         </div>
       </div>
 
-      {/* Embedded Leaflet Map Modal */}
-      {showMapModal && mapTargetOrder && (
+      {/* Embedded Live Leaflet Map Modal (Driver -> Shop -> Customer, 5s Live GPS) */}
+      {showMapModal && liveMapOrder && liveMapEndpoints && (
         <DriverMapModal
           isOpen={showMapModal}
           onClose={() => setShowMapModal(false)}
-          storeLat={(mapTargetOrder as any).storeLat}
-          storeLng={(mapTargetOrder as any).storeLng}
-          customerLat={(mapTargetOrder as any).deliveryLat}
-          customerLng={(mapTargetOrder as any).deliveryLng}
-          storeLabel={mapTargetOrder.storeLocation || mapTargetOrder.storeName}
-          customerLabel={mapTargetOrder.deliveryAddress}
+          orderNumber={liveMapOrder.orderNumber}
+          orderStatus={liveMapOrder.status}
+          storeLat={liveMapEndpoints.storeLat}
+          storeLng={liveMapEndpoints.storeLng}
+          customerLat={liveMapEndpoints.customerLat}
+          customerLng={liveMapEndpoints.customerLng}
+          driverLat={liveDriverGps?.lat ?? liveMapOrder.driverLat}
+          driverLng={liveDriverGps?.lng ?? liveMapOrder.driverLng}
+          storeLabel={liveMapOrder.storeName || liveMapOrder.storeLocation}
+          customerLabel={liveMapOrder.deliveryAddress || liveMapOrder.customerName}
+          onDriverLocationUpdate={(coords) => {
+            setLiveDriverGps({ lat: coords.lat, lng: coords.lng });
+            void updateDriverOrderLocation(liveMapOrder.id, { lat: coords.lat, lng: coords.lng });
+          }}
         />
       )}
     </div>

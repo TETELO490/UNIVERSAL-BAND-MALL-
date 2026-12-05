@@ -1,6 +1,6 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../../context/AppContext';
-import { EventItem, MenuItemDoc, Ticket, CartItem, ReservationDoc } from '../../types';
+import { EventItem, MenuItemDoc, CartItem, ReservationDoc } from '../../types';
 import {
   db,
   collection,
@@ -24,18 +24,17 @@ import {
   CheckCircle,
   AlertCircle,
   Plus,
-  Minus,
-  Trash2,
-  Calendar,
-  MapPin,
   Sparkles,
-  Zap,
   CreditCard,
-  Phone,
-  ShieldCheck,
 } from 'lucide-react';
 import { calculatePlatformFee } from '../../utils/mallFees';
 import { MealCustomizerModal } from './MealCustomizerModal';
+import { SnapScanWebViewModal } from './SnapScanWebViewModal';
+import {
+  createSnapScanPayment,
+  openSnapScanLink,
+  recordSnapScanOrder,
+} from '../../utils/snapscanHelper';
 import { resolveCustomerQrId } from '../../utils/customerQr';
 import { isTicketPaid, isTicketWaitingPayment } from '../../utils/ticketStatus';
 import { doesUserPersonallyOwnTicket } from '../../utils/legacyCleanup';
@@ -55,7 +54,6 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     tickets,
     currentUser,
     currentWalletBalance,
-    topUpWallet,
     setSelectedBuyingEvent,
     stores,
     menuFood,
@@ -63,7 +61,6 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     menuSoftDrinks,
     createMallOrder,
     checkIsStoreOnline,
-    setActiveModal,
   } = useApp();
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'food' | 'drink'>('all');
@@ -72,7 +69,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
 
   // Cart for event pre-orders: { [itemId]: { item: MenuItemDoc, qty: number, removedIngredients?: string[] } }
   const [eventCart, setEventCart] = useState<Record<string, { item: MenuItemDoc; qty: number; removedIngredients?: string[] }>>({});
-  const [paymentMethod, setPaymentMethod] = useState<'Capitec Pay' | 'Ozow' | 'PayShap' | 'Wallet'>('Capitec Pay');
+  const [paymentMethod, setPaymentMethod] = useState<'SnapScan' | 'Wallet'>('SnapScan');
   const [customerPhone, setCustomerPhone] = useState<string>(currentUser?.phone || '');
   const [customerName, setCustomerName] = useState<string>(currentUser?.fullName || currentUser?.name || '');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -80,6 +77,20 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
   const [successOrder, setSuccessOrder] = useState<any | null>(null);
   const [useWalletBalance, setUseWalletBalance] = useState<boolean>(true);
   const [selectedCustomizingEventItem, setSelectedCustomizingEventItem] = useState<MenuItemDoc | null>(null);
+  const [snapScanConfirmation, setSnapScanConfirmation] = useState<{
+    orderDocId: string;
+    orderNumber: string;
+    totalRands: number;
+    pressedPayLabel: string;
+    attempts: string[];
+    snapUrl: string;
+    customItems: CartItem[];
+    cleanPhone: string;
+    cleanName: string;
+    walletDeduction: number;
+    preorderedItemsSummary: string;
+  } | null>(null);
+  const snapOrderFinalizedRef = useRef<boolean>(false);
 
   const userAge = getUserAge(currentUser);
 
@@ -213,6 +224,89 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     : (paymentMethod === 'Wallet' ? Math.min(currentWalletBalance, totalAmount) : 0);
   const externalAmount = paymentMethod === 'Wallet' ? 0 : Math.max(0, totalAmount - walletDeduction);
 
+  const finalizePreOrderAfterPayment = async (params: {
+    customItems: CartItem[];
+    cleanPhone: string;
+    cleanName: string;
+    method: 'wallet' | 'snapscan';
+    walletAmountToDeduct: number;
+    preorderedItemsSummary: string;
+  }) => {
+    if (!userTicket) {
+      setErrorMessage('Event ticket could not be verified.');
+      return false;
+    }
+
+    const orderRes = await createMallOrder({
+      storeId: resolvedMenuStoreId || event.storeId || '',
+      storeName,
+      storeLocation: event.location || 'Event Grounds',
+      customerPhone: params.cleanPhone,
+      customerName: params.cleanName,
+      collectionDate: event.date || 'Event Day',
+      paymentMethod: params.method,
+      walletAmountToDeduct: params.walletAmountToDeduct,
+      customItems: params.customItems,
+      eventId: event.id,
+      checkoutType: 'COLLECTION',
+    });
+
+    if (!orderRes.success || !orderRes.order) {
+      setErrorMessage(orderRes.error || 'Failed to place event food pre-order.');
+      return false;
+    }
+
+    try {
+      await updateDoc(doc(db, 'tickets', userTicket.id), {
+        hasFoodPreorder: true,
+        preorderSummary: params.preorderedItemsSummary,
+        preorderOrderId: orderRes.order.id,
+        preorderTotal: totalAmount,
+      });
+    } catch (err) {
+      console.warn('Ticket preorder sync notice:', err);
+    }
+
+    const wId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+    if (wId) {
+      for (const item of params.customItems) {
+        try {
+          const resDoc: ReservationDoc = {
+            walletId: wId,
+            customerId: wId,
+            customerName: params.cleanName,
+            customerPhone: params.cleanPhone,
+            customerQrId: resolveCustomerQrId(wId, currentUser?.customerQrId) || undefined,
+            storeId: item.storeId,
+            storeName: item.storeName,
+            eventId: event.id,
+            eventName: event.title,
+            itemId: item.menuItemId,
+            itemName: item.name,
+            quantity: item.quantity,
+            price: item.price,
+            total: item.price * item.quantity,
+            category: item.category,
+            subCategory: item.subCategory,
+            isAlcohol: item.isAlcohol,
+            removedIngredients: item.removedIngredients,
+            collectionCode: orderRes.order.collectionCode || orderRes.order.orderNumber,
+            status: 'reserved_for_event',
+            paidAt: serverTimestamp(),
+            createdAt: new Date().toISOString(),
+          };
+          await setDoc(doc(collection(db, 'reservations')), resDoc);
+        } catch (err) {
+          console.warn('Failed to save reservation doc for item:', item.menuItemId, err);
+        }
+      }
+    }
+
+    setSuccessOrder(orderRes.order);
+    setEventCart({});
+    return true;
+  };
+
   const handlePreOrderCheckout = async (e: React.FormEvent) => {
     e.preventDefault();
     setErrorMessage(null);
@@ -249,15 +343,13 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     }
 
     if (paymentMethod === 'Wallet' && currentWalletBalance < totalAmount) {
-      setErrorMessage(`Insufficient wallet balance. Total is R${totalAmount.toFixed(2)}, but your wallet has R${currentWalletBalance.toFixed(2)}. Select Capitec Pay, Ozow, or PayShap to pay with Wallet + Gateway.`);
+      setErrorMessage(`Insufficient wallet balance. Total is R${totalAmount.toFixed(2)}, but your wallet has R${currentWalletBalance.toFixed(2)}. Select SnapScan to pay with Wallet + SnapScan.`);
       return;
     }
 
     setIsSubmitting(true);
-    let toppedUpExternal = 0;
 
     try {
-      // 1. Convert local event cart entries into custom CartItems
       const customItems: CartItem[] = cartEntries.map((e) => ({
         id: `cart_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`,
         menuItemId: e.item.id,
@@ -274,94 +366,53 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
         allowIngredientRemoval: e.item.allowIngredientRemoval,
         removedIngredients: e.removedIngredients,
       }));
+      const cleanName = customerName.trim() || currentUser?.name || 'Guest';
+      const preorderedItemsSummary = cartEntries.map((e) => `${e.qty}x ${e.item.name}`).join(', ');
 
-      // 2. Handle Split Payment (Wallet + External Method)
-      if (externalAmount > 0) {
-        const topupMemo = walletDeduction > 0
-          ? `${paymentMethod} Top-up (Wallet R${walletDeduction.toFixed(2)} + ${paymentMethod} R${externalAmount.toFixed(2)})`
-          : `${paymentMethod} Direct Pre-Order`;
-        await topUpWallet(externalAmount, topupMemo);
-        toppedUpExternal = externalAmount;
-      }
-
-      // 3. Create Mall Order passing customItems so it does NOT fail with empty store cart
-      const orderRes = await createMallOrder({
-        storeId: resolvedMenuStoreId || event.storeId || '',
-        storeName,
-        storeLocation: event.location || 'Event Grounds',
-        customerPhone: cleanPhone,
-        customerName: customerName.trim() || currentUser?.name || 'Guest',
-        collectionDate: event.date || 'Event Day',
-        paymentMethod: 'wallet',
-        customItems,
-        eventId: event.id,
-        checkoutType: 'COLLECTION',
-      });
-
-      if (!orderRes.success || !orderRes.order) {
-        if (toppedUpExternal > 0) {
-          await topUpWallet(-toppedUpExternal, 'Pre-Order Failed Rollback');
+      if (paymentMethod === 'SnapScan') {
+        const payRands = externalAmount > 0 ? externalAmount : totalAmount;
+        const snapRecord = await recordSnapScanOrder({
+          totalRands: payRands,
+          storeId: resolvedMenuStoreId || event.storeId || '',
+          storeName,
+          customerName: cleanName,
+          customerPhone: cleanPhone,
+        });
+        const paymentRes = await createSnapScanPayment({
+          amountInRands: payRands,
+          orderNumber: snapRecord.orderNumber,
+        });
+        if (!paymentRes.success || !paymentRes.paymentUrl) {
+          setErrorMessage(paymentRes.error || 'SnapScan is not configured yet.');
+          return;
         }
-        setErrorMessage(orderRes.error || 'Failed to place event food pre-order.');
-        setIsSubmitting(false);
+        snapOrderFinalizedRef.current = false;
+        openSnapScanLink(paymentRes.paymentUrl);
+        setSnapScanConfirmation({
+          orderDocId: snapRecord.id,
+          orderNumber: snapRecord.orderNumber,
+          totalRands: payRands,
+          pressedPayLabel: snapRecord.pressedPayLabel,
+          attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
+          snapUrl: paymentRes.paymentUrl,
+          customItems,
+          cleanPhone,
+          cleanName,
+          walletDeduction,
+          preorderedItemsSummary,
+        });
         return;
       }
 
-      // Attach pre-order summary directly onto the Ticket record in Firestore
-      const preorderedItemsSummary = cartEntries.map((e) => `${e.qty}x ${e.item.name}`).join(', ');
-      try {
-        await updateDoc(doc(db, 'tickets', userTicket.id), {
-          hasFoodPreorder: true,
-          preorderSummary: preorderedItemsSummary,
-          preorderOrderId: orderRes.order.id,
-          preorderTotal: totalAmount,
-        });
-      } catch (err) {
-        console.warn('Ticket preorder sync notice:', err);
-      }
-
-      // Save each item as a ReservationDoc for the ReservedPage to show
-      const wId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
-      if (wId) {
-        for (const item of customItems) {
-          try {
-            const resDoc: ReservationDoc = {
-              walletId: wId,
-              customerId: wId,
-              customerName: customerName.trim() || currentUser?.fullName || currentUser?.name || 'Customer',
-              customerPhone: cleanPhone,
-              customerQrId: resolveCustomerQrId(wId, currentUser?.customerQrId) || undefined,
-              storeId: item.storeId,
-              storeName: item.storeName,
-              eventId: event.id,
-              eventName: event.title,
-              itemId: item.menuItemId,
-              itemName: item.name,
-              quantity: item.quantity,
-              price: item.price,
-              total: item.price * item.quantity,
-              category: item.category,
-              subCategory: item.subCategory,
-              isAlcohol: item.isAlcohol,
-              removedIngredients: item.removedIngredients,
-              collectionCode: orderRes.order.collectionCode || orderRes.order.orderNumber,
-              status: 'reserved_for_event',
-              paidAt: serverTimestamp(),
-              createdAt: new Date().toISOString(),
-            };
-            await setDoc(doc(collection(db, 'reservations')), resDoc);
-          } catch (err) {
-            console.warn('Failed to save reservation doc for item:', item.menuItemId, err);
-          }
-        }
-      }
-
-      setSuccessOrder(orderRes.order);
-      setEventCart({});
+      await finalizePreOrderAfterPayment({
+        customItems,
+        cleanPhone,
+        cleanName,
+        method: 'wallet',
+        walletAmountToDeduct: totalAmount,
+        preorderedItemsSummary,
+      });
     } catch (err: any) {
-      if (toppedUpExternal > 0) {
-        await topUpWallet(-toppedUpExternal, 'Pre-Order Error Rollback').catch(() => {});
-      }
       setErrorMessage(err?.message || 'Error completing event food pre-order.');
     } finally {
       setIsSubmitting(false);
@@ -746,7 +797,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                       Select Payment Method:
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(['Capitec Pay', 'Ozow', 'Wallet'] as const).map((m) => (
+                      {(['SnapScan', 'Wallet'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
@@ -757,7 +808,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                               : 'bg-white/5 text-gray-300 border-white/10'
                           }`}
                         >
-                          <div>{m}</div>
+                          <div>{m === 'SnapScan' ? 'Pay with SnapScan' : 'Wallet'}</div>
                           {m === 'Wallet' && (
                             <div className="text-[9px] font-normal opacity-80">
                               R{currentWalletBalance.toFixed(2)} available
@@ -876,6 +927,49 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                 removedIngredients: customization.removedIngredients,
               },
             }));
+          }}
+        />
+      )}
+
+      {snapScanConfirmation && (
+        <SnapScanWebViewModal
+          isOpen={true}
+          orderDocId={snapScanConfirmation.orderDocId}
+          orderNumber={snapScanConfirmation.orderNumber}
+          totalRands={snapScanConfirmation.totalRands}
+          pressedPayLabel={snapScanConfirmation.pressedPayLabel}
+          attempts={snapScanConfirmation.attempts}
+          paymentUrl={snapScanConfirmation.snapUrl}
+          onAttemptAdded={(hhmm) => {
+            setSnapScanConfirmation((prev) =>
+              prev
+                ? {
+                    ...prev,
+                    pressedPayLabel: `Pressed PAY at ${hhmm}`,
+                    attempts: [...prev.attempts, hhmm],
+                  }
+                : prev
+            );
+          }}
+          onPaymentSuccess={async () => {
+            if (snapOrderFinalizedRef.current) return;
+            snapOrderFinalizedRef.current = true;
+            const ok = await finalizePreOrderAfterPayment({
+              customItems: snapScanConfirmation.customItems,
+              cleanPhone: snapScanConfirmation.cleanPhone,
+              cleanName: snapScanConfirmation.cleanName,
+              method: 'snapscan',
+              walletAmountToDeduct: snapScanConfirmation.walletDeduction,
+              preorderedItemsSummary: snapScanConfirmation.preorderedItemsSummary,
+            });
+            if (ok) {
+              setSnapScanConfirmation(null);
+            } else {
+              snapOrderFinalizedRef.current = false;
+            }
+          }}
+          onClose={() => {
+            setSnapScanConfirmation(null);
           }}
         />
       )}

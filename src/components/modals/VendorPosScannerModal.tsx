@@ -11,7 +11,7 @@ import {
   CreditCard,
   TrendingUp,
 } from 'lucide-react';
-import { doc, getDoc, db } from '../../supabase';
+import { doc, getDoc, getDocs, collection, query, where, db } from '../../supabase';
 import { searchCustomerByIdOrPhone } from '../../utils/customerDirectory';
 import { parseCustomerQrScan } from '../../utils/customerQr';
 import confetti from 'canvas-confetti';
@@ -62,20 +62,53 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
     balance: number;
   } | null>(null);
 
-  // Selected item / amount to deduct
-  const [selectedItemName, setSelectedItemName] = useState<string>('Cold Craft Beer');
-  const [deductAmount, setDeductAmount] = useState<number>(30);
-  const [customAmountInput, setCustomAmountInput] = useState<string>('30');
+  // Selected item / amount to deduct (loaded from store menu or entered manually)
+  const [storeMenuItems, setStoreMenuItems] = useState<Array<{ id: string; name: string; price: number }>>([]);
+  const [selectedItemName, setSelectedItemName] = useState<string>('');
+  const [customAmountInput, setCustomAmountInput] = useState<string>('');
   const [isDeducting, setIsDeducting] = useState<boolean>(false);
   const [feedbackMsg, setFeedbackMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
-  // Quick Preset Items
-  const presetItems = [
-    { name: 'Cold Craft Beer', price: 30, icon: '🍺' },
-    { name: 'Draft Pint (Castle Lite)', price: 45, icon: '🍻' },
-    { name: 'Soft Drink (Coke / Sprite)', price: 25, icon: '🥤' },
-    { name: 'Gourmet Beef Burger', price: 95, icon: '🍔' },
-  ];
+  const parsedDeduct = parseFloat(customAmountInput);
+  const deductAmount = !isNaN(parsedDeduct) && parsedDeduct > 0 ? parsedDeduct : 0;
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+
+    const loadStoreMenu = async () => {
+      try {
+        const itemsCol = collection(db, 'items');
+        const q = primaryVendorStoreId
+          ? query(itemsCol, where('storeId', '==', primaryVendorStoreId))
+          : itemsCol;
+        const snap = await getDocs(q);
+        if (cancelled) return;
+        const loaded: Array<{ id: string; name: string; price: number }> = [];
+        snap.forEach((d) => {
+          const data = d.data() as any;
+          const p = typeof data.price === 'number'
+            ? data.price
+            : parseFloat(String(data.price || '0').replace(/[^0-9.]/g, '')) || 0;
+          if (data.name && p > 0) {
+            loaded.push({ id: d.id, name: String(data.name), price: p });
+          }
+        });
+        setStoreMenuItems(loaded);
+        if (loaded.length > 0 && !selectedItemName) {
+          setSelectedItemName(loaded[0].name);
+          setCustomAmountInput(String(loaded[0].price));
+        }
+      } catch (err) {
+        console.warn('Could not load store POS items:', err);
+      }
+    };
+
+    loadStoreMenu();
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, primaryVendorStoreId]);
 
   const resolveCustomerWalletFromFirestore = async (
     identifier: string,
@@ -265,13 +298,19 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
       return;
     }
 
+    const cleanItemName = selectedItemName.trim();
+    if (!cleanItemName) {
+      setFeedbackMsg({ type: 'error', text: 'Enter or select an item description.' });
+      return;
+    }
+
     setIsDeducting(true);
     setFeedbackMsg(null);
 
     const res = await deductVendorSale({
       customerId: scannedCustomer.id,
       amount: amt,
-      itemName: selectedItemName,
+      itemName: cleanItemName,
       vendorName: currentUser.name || 'Vendor Bar POS',
       storeId: primaryVendorStoreId,
       storeName: currentUser.assignedStoreName || stores.find((s) => s.id === primaryVendorStoreId)?.name || 'Venue Bar POS',
@@ -344,7 +383,7 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
               </span>
             </div>
             <p className="text-[11px] text-gray-400">
-              Scan Customer Band QR • Deduct R30 Beer • Live Sales Sync
+              Scan Customer Band QR • Instant Cashless POS • Live Sales Sync
             </p>
           </div>
         </div>
@@ -516,69 +555,76 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
                 </form>
               </div>
 
-              {/* Preset Items to Deduct */}
-              <div>
-                <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block mb-2">
-                  Select Item to Deduct (Vendor POS)
-                </label>
-                <div className="grid grid-cols-2 gap-2">
-                  {presetItems.map((item) => {
-                    const isSelected = selectedItemName === item.name;
-                    return (
-                      <button
-                        key={item.name}
-                        type="button"
-                        onClick={() => {
-                          setSelectedItemName(item.name);
-                          setDeductAmount(item.price);
-                          setCustomAmountInput(String(item.price));
-                        }}
-                        className={`p-3 rounded-2xl text-left border transition-all cursor-pointer flex flex-col justify-between ${
-                          isSelected
-                            ? 'bg-[#FACC15]/20 border-[#FACC15] shadow-lg shadow-yellow-400/10 scale-[1.02]'
-                            : 'bg-[#121212] border-white/10 hover:border-white/20'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between">
-                          <span className="text-xl">{item.icon}</span>
+              {/* Store Menu Items from Firestore */}
+              {storeMenuItems.length > 0 && (
+                <div>
+                  <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block mb-2">
+                    Store Menu Items
+                  </label>
+                  <div className="grid grid-cols-2 gap-2">
+                    {storeMenuItems.map((item) => {
+                      const isSelected = selectedItemName === item.name && deductAmount === item.price;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedItemName(item.name);
+                            setCustomAmountInput(String(item.price));
+                          }}
+                          className={`p-3 rounded-2xl text-left border transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                            isSelected
+                              ? 'bg-[#FACC15]/20 border-[#FACC15] shadow-lg shadow-yellow-400/10 scale-[1.02]'
+                              : 'bg-[#121212] border-white/10 hover:border-white/20'
+                          }`}
+                        >
+                          <span className="text-xs font-bold text-white truncate">
+                            {item.name}
+                          </span>
                           <span
-                            className={`text-xs font-black px-2 py-0.5 rounded-lg ${
+                            className={`text-xs font-black px-2 py-0.5 rounded-lg shrink-0 ${
                               isSelected
                                 ? 'bg-[#FACC15] text-black'
                                 : 'bg-white/10 text-white'
                             }`}
                           >
-                            R{item.price}
+                            R{item.price.toFixed(2)}
                           </span>
-                        </div>
-                        <span className="text-xs font-bold text-white mt-2 block truncate">
-                          {item.name}
-                        </span>
-                      </button>
-                    );
-                  })}
+                        </button>
+                      );
+                    })}
+                  </div>
                 </div>
-              </div>
+              )}
 
-              {/* Custom Amount input */}
-              <div className="bg-[#121212] rounded-2xl p-3 border border-white/10 flex items-center justify-between">
-                <span className="text-xs font-bold text-gray-400">Custom Amount (ZAR):</span>
-                <div className="relative w-28">
-                  <span className="absolute left-3 top-2 text-xs font-bold text-gray-400">R</span>
+              {/* Item Description & Amount Input */}
+              <div className="bg-[#121212] rounded-2xl p-3 border border-white/10 space-y-2.5">
+                <div>
+                  <label className="text-[11px] font-bold text-gray-400 block mb-1">
+                    Item / Sale Description
+                  </label>
                   <input
-                    type="number"
-                    min="1"
-                    value={customAmountInput}
-                    onChange={(e) => {
-                      const val = e.target.value;
-                      setCustomAmountInput(val);
-                      const n = parseFloat(val);
-                      if (!isNaN(n) && n > 0) {
-                        setDeductAmount(n);
-                      }
-                    }}
-                    className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl pl-7 pr-3 py-1.5 text-xs font-black text-white text-right focus:outline-none"
+                    type="text"
+                    value={selectedItemName}
+                    onChange={(e) => setSelectedItemName(e.target.value)}
+                    placeholder="Enter item name (e.g. Beverage, Meal)"
+                    className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-1.5 text-xs font-bold text-white focus:outline-none"
                   />
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-gray-400">Amount (ZAR):</span>
+                  <div className="relative w-32">
+                    <span className="absolute left-3 top-2 text-xs font-bold text-gray-400">R</span>
+                    <input
+                      type="number"
+                      min="1"
+                      step="0.01"
+                      value={customAmountInput}
+                      onChange={(e) => setCustomAmountInput(e.target.value)}
+                      placeholder="0.00"
+                      className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl pl-7 pr-3 py-1.5 text-xs font-black text-white text-right focus:outline-none"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -586,14 +632,16 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
               <button
                 type="button"
                 onClick={handleDeduct}
-                disabled={isDeducting || !scannedCustomer}
+                disabled={isDeducting || !scannedCustomer || deductAmount <= 0 || !selectedItemName.trim()}
                 className="w-full py-4 rounded-2xl bg-gradient-to-r from-[#FACC15] via-amber-400 to-yellow-500 hover:brightness-105 active:scale-98 text-black font-black text-sm tracking-wide shadow-xl shadow-yellow-400/20 transition flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
               >
                 <Beer className="w-5 h-5 stroke-[2.5]" />
                 <span>
                   {isDeducting
                     ? 'Processing Band Tap...'
-                    : `DEDUCT R${deductAmount.toFixed(2)} (${selectedItemName})`}
+                    : deductAmount > 0 && selectedItemName.trim()
+                    ? `DEDUCT R${deductAmount.toFixed(2)} (${selectedItemName.trim()})`
+                    : 'Enter Item & Amount to Deduct'}
                 </span>
               </button>
             </>
@@ -610,7 +658,7 @@ export const VendorPosScannerModal: React.FC<VendorPosScannerModalProps> = ({ is
 
               {scopedLiveSales.length === 0 ? (
                 <div className="p-6 text-center bg-black/40 rounded-2xl border border-white/5 text-gray-500 text-xs">
-                  No vendor sales recorded yet. Tap "Scan & Deduct" to deduct R30 beer!
+                  No vendor sales recorded yet.
                 </div>
               ) : (
                 scopedLiveSales.map((sale) => (

@@ -21,16 +21,11 @@ export const WalletPage: React.FC = () => {
     topUpWallet,
     navigateTo,
     walletTransactions,
-    tymebankPayshapNumber,
   } = useApp();
-
-  // Real Amount state
-  const [amount, setAmount] = useState<string>('50');
 
   // Sub-view only for OneVoucher
   const [showOneVoucherModal, setShowOneVoucherModal] = useState<boolean>(false);
 
-  const [customAmount, setCustomAmount] = useState<string>('');
   const [isProcessing, setIsProcessing] = useState<boolean>(false);
   const [successMessage, setSuccessMessage] = useState<string>('');
   const [errorMessage, setErrorMessage] = useState<string>('');
@@ -39,8 +34,6 @@ export const WalletPage: React.FC = () => {
   const [voucherAmount, setVoucherAmount] = useState<number>(100);
   const [onevoucherApiUrl, setOnevoucherApiUrl] = useState<string>('');
   const [onevoucherApiKey, setOnevoucherApiKey] = useState<string>('');
-
-  const quickAmounts = [50, 100, 200, 500];
 
   // Synchronized canonical current balance
   const displayBalance = currentWalletBalance;
@@ -80,14 +73,6 @@ export const WalletPage: React.FC = () => {
     }
   };
 
-  const handleCustomTopUp = (e: React.FormEvent) => {
-    e.preventDefault();
-    const val = parseFloat(customAmount);
-    if (!isNaN(val) && val > 0) {
-      handleTopUp(val);
-      setCustomAmount('');
-    }
-  };
 
   const handleVoucherPinChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const raw = e.target.value.replace(/[^0-9]/g, '').slice(0, 16);
@@ -361,28 +346,6 @@ export const WalletPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Quick Presets */}
-      <div className="bg-[#141414] border border-white/10 rounded-3xl p-5 mb-5 shadow-xl">
-        <label className="text-xs font-bold text-gray-400 uppercase tracking-wider block mb-2.5">
-          Quick Preset Amounts (Card)
-        </label>
-        <div className="grid grid-cols-4 gap-2">
-          {quickAmounts.map((amt) => (
-            <button
-              key={amt}
-              type="button"
-              onClick={() => setAmount(String(amt))}
-              className={`py-2 rounded-xl text-xs font-bold transition border cursor-pointer ${
-                amount === String(amt)
-                  ? 'bg-[#00C3F7] text-black border-[#00C3F7]'
-                  : 'bg-[#242424] hover:bg-[#FACC15] hover:text-black text-white border-white/5'
-              }`}
-            >
-              R{amt}
-            </button>
-          ))}
-        </div>
-      </div>
 
       {/* Real Cashless Activity List - Calculated from transactions */}
       <div className="bg-[#141414] border border-white/10 rounded-3xl p-5 mb-5 shadow-xl">

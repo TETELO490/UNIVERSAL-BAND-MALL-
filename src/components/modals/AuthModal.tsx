@@ -110,6 +110,10 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose, reason
     try {
       const res = await loginWithEmailOrPhone(loginId.trim(), loginPassword);
       if (!res.success) {
+        if (res.requireAdminSecurity) {
+          setActiveModal(null);
+          return;
+        }
         if (res.requireSecurityVerification && res.pendingUser) {
           setPendingSecurityUser(res.pendingUser);
           setSecurityTargetEmail(res.email || loginId.trim());
