@@ -228,14 +228,14 @@ export const ResetPasswordPage: React.FC = () => {
       <div className="text-center mb-6">
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-full overflow-hidden border border-[#C9A86A] bg-black shadow-xl shadow-black/80 mb-3 p-1">
           <img
-            src={customLogoUrl || '/universal-band-logo.svg'}
+            src={customLogoUrl && !customLogoUrl.includes('.svg') ? customLogoUrl : '/universal-band-logo.jpg'}
             alt="Universal Band"
             className="w-full h-full object-contain rounded-full"
             referrerPolicy="no-referrer"
             onError={(e) => {
               const target = e.currentTarget;
-              if (!target.src.includes('universal-band-logo.svg')) {
-                target.src = '/universal-band-logo.svg';
+              if (!target.src.includes('universal-band-logo.jpg')) {
+                target.src = '/universal-band-logo.jpg';
               }
             }}
           />

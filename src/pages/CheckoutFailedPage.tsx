@@ -15,6 +15,7 @@ import {
   AlertTriangle,
   ShieldAlert,
 } from 'lucide-react';
+import { resolveApiUrl } from '../utils/apiHelper';
 
 export const CheckoutFailedPage: React.FC = () => {
   const { events, setSelectedBuyingEvent, navigateTo } = useApp();
@@ -23,6 +24,7 @@ export const CheckoutFailedPage: React.FC = () => {
   const [reason, setReason] = useState('');
   const [eventId, setEventId] = useState('');
   const [eventTitle, setEventTitle] = useState('');
+  const [orderType, setOrderType] = useState<'ticket' | 'store_order' | 'food_preorder' | 'food_reservation' | 'wallet_topup'>('ticket');
   const [isCancelled, setIsCancelled] = useState(false);
 
   useEffect(() => {
@@ -33,6 +35,7 @@ export const CheckoutFailedPage: React.FC = () => {
     const paramTicketId = search?.get('ticketId') || '';
     const paramPaymentKey = search?.get('paymentKey') || search?.get('sessionId') || search?.get('id') || '';
     const paramReason = search?.get('reason') || search?.get('message') || search?.get('error') || '';
+    const paramType = search?.get('type') || '';
     const cancelledParam =
       search?.get('cancelled') === '1' ||
       search?.get('status') === 'cancelled' ||
@@ -45,23 +48,25 @@ export const CheckoutFailedPage: React.FC = () => {
     } catch {}
 
     const resolvedRef = paramRef || pendingOrder?.orderNumber || '';
-    const resolvedTicketId = paramTicketId || pendingOrder?.ticketId || pendingOrder?.orderDocId || '';
+    const resolvedTicketId = paramTicketId || pendingOrder?.ticketId || (pendingOrder?.orderType === 'ticket' ? pendingOrder?.orderDocId : '') || '';
     const resolvedPaymentKey = paramPaymentKey || pendingOrder?.paymentKey || pendingOrder?.sessionId || '';
+    const resolvedType = (paramType || pendingOrder?.orderType || 'ticket') as any;
 
     setOrderRef(resolvedRef || resolvedTicketId);
     setReason(paramReason);
+    setOrderType(resolvedType);
     setIsCancelled(Boolean(cancelledParam));
     if (pendingOrder?.eventId) setEventId(String(pendingOrder.eventId));
     if (pendingOrder?.eventTitle) setEventTitle(String(pendingOrder.eventTitle));
 
     if (resolvedPaymentKey) {
-      fetch('/api/payat/verify-payment', {
+      fetch(resolveApiUrl('/api/payat/verify-payment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           paymentKey: resolvedPaymentKey,
           reference: resolvedRef,
-          ticketId: resolvedTicketId,
+          ticketId: resolvedTicketId || undefined,
           mode: pendingOrder?.mode,
         }),
       })
@@ -82,7 +87,7 @@ export const CheckoutFailedPage: React.FC = () => {
         .catch(() => {});
     }
 
-    if (resolvedTicketId && !isFirestoreQuotaExceeded()) {
+    if (resolvedType === 'ticket' && resolvedTicketId && !isFirestoreQuotaExceeded()) {
       updateDoc(doc(db, 'tickets', resolvedTicketId), {
         paymentStatus: cancelledParam ? 'CANCELLED' : 'PAYMENT_FAILED',
       }).catch((e) => {
@@ -96,6 +101,14 @@ export const CheckoutFailedPage: React.FC = () => {
   }, []);
 
   const handleRetryPayment = () => {
+    if (orderType === 'wallet_topup') {
+      navigateTo('/top-up');
+      return;
+    }
+    if (orderType === 'store_order' || orderType === 'food_reservation') {
+      navigateTo('/stores');
+      return;
+    }
     const targetEvent = eventId ? events.find((e) => e.id === eventId) : null;
     if (targetEvent) {
       navigateTo('/events');

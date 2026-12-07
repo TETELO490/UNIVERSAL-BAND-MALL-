@@ -76,7 +76,7 @@ export const Header: React.FC = () => {
     >
       <div className="max-w-md mx-auto flex items-center justify-between min-h-[44px]">
         {/* Left: Universal Band Logo Image */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-1.5 min-w-0">
           {isAdmin && (
             <input
               type="file"
@@ -89,10 +89,10 @@ export const Header: React.FC = () => {
           )}
           <button
             onClick={() => navigateTo('/')}
-            className="flex items-center gap-2 text-left group focus:outline-none cursor-pointer"
+            className="flex items-center gap-2 text-left group focus:outline-none cursor-pointer min-w-0"
             title="Universal Band Home"
           >
-            <div className="relative h-8 w-8 min-w-8 rounded-lg overflow-hidden border border-[#C9A86A]/60 flex items-center justify-center bg-black group-hover:scale-105 transition-transform shadow-md p-0.5">
+            <div className="relative h-8 w-8 min-w-8 rounded-lg overflow-hidden border border-[#C9A86A]/60 flex items-center justify-center bg-black group-hover:scale-105 transition-transform shadow-md p-0.5 shrink-0">
               <img
                 src={customLogoUrl || '/universal-band-logo.jpg'}
                 alt="Universal Band Logo"
@@ -106,7 +106,7 @@ export const Header: React.FC = () => {
                 }}
               />
             </div>
-            <span className="text-white font-extrabold text-sm sm:text-base tracking-tight group-hover:text-[#C9A86A] transition-colors leading-none">
+            <span className="text-white font-extrabold text-sm sm:text-base tracking-tight group-hover:text-[#C9A86A] transition-colors leading-none truncate">
               Universal Band Mall
             </span>
           </button>
@@ -126,19 +126,27 @@ export const Header: React.FC = () => {
         </div>
 
         {/* Center/Right Actions */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 shrink-0">
           {/* PWA Install Button */}
           <PWAInstallButton />
 
           {!isLoggedIn ? (
             /* Unregistered/Logged-out User Header Action */
             !isAuthPage && (
-              <button
-                onClick={() => navigateTo('/login')}
-                className="px-3 py-1 rounded-full bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold text-xs active:scale-95 transition-all shadow-sm cursor-pointer"
-              >
-                Log In
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => navigateTo('/register')}
+                  className="px-2.5 py-1 rounded-full border border-[#FACC15]/50 text-[#FACC15] hover:bg-[#FACC15]/10 font-extrabold text-xs active:scale-95 transition-all cursor-pointer"
+                >
+                  Register
+                </button>
+                <button
+                  onClick={() => navigateTo('/login')}
+                  className="px-3 py-1 rounded-full bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold text-xs active:scale-95 transition-all shadow-sm cursor-pointer"
+                >
+                  Log In
+                </button>
+              </div>
             )
           ) : (
             /* Registered/Logged-in User Actions: Wallet & Profile */
@@ -222,7 +230,22 @@ export const Header: React.FC = () => {
                 <button
                   onClick={() => {
                     setDropdownOpen(false);
-                    setActiveModal('driver-dashboard');
+                    navigateTo('/app-icon');
+                  }}
+                  className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold"
+                >
+                  <Smartphone className="w-3.5 h-3.5 text-[#FACC15]" />
+                  <span>App Icon & Preview</span>
+                </button>
+
+                <button
+                  onClick={() => {
+                    setDropdownOpen(false);
+                    if (roleLower === 'driver') {
+                      navigateTo('/');
+                    } else {
+                      setActiveModal('driver-dashboard');
+                    }
                   }}
                   className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold border-t border-b border-white/5 py-2.5"
                 >
@@ -325,16 +348,7 @@ export const Header: React.FC = () => {
                       <span>PayShap Settings (Admin)</span>
                     </button>
 
-                    <button
-                      onClick={() => {
-                        setDropdownOpen(false);
-                        navigateTo('/admin/snapscan-settings');
-                      }}
-                      className="w-full text-left px-3 py-2 text-xs text-emerald-400 hover:bg-white/5 flex items-center gap-2 font-bold"
-                    >
-                      <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>SnapScan API Keys (Admin)</span>
-                    </button>
+
 
                     <button
                       onClick={() => {

@@ -1,11 +1,12 @@
-import React, { useState } from 'react';
+import React, { useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import { ArrowLeft, Wallet, CreditCard, ExternalLink, ShieldCheck } from 'lucide-react';
 import { PayAtWebViewModal } from '../components/modals/PayAtWebViewModal';
 import { doc, getDoc, db } from '../supabase';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
-  const { currentWalletBalance, currentUser, navigateTo } = useApp();
+  const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
   const [topUpAmount, setTopUpAmount] = useState<string>('100');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -14,7 +15,13 @@ export const PayshapTopUpPage: React.FC = () => {
     orderNumber: string;
     totalRands: number;
     paymentUrl: string;
+    paymentKey?: string;
+    sessionId?: string;
+    accountNumber?: string;
+    expiresAt?: string;
+    mode?: 'sandbox' | 'live';
   } | null>(null);
+  const topUpFinalizedRef = useRef<boolean>(false);
 
   const handlePayAtTopUp = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -29,27 +36,55 @@ export const PayshapTopUpPage: React.FC = () => {
     setLoading(true);
     try {
       let targetApiUrl = '';
+      let savedMerchantId = '';
+      let savedTerminalId = 'TERM-001';
+      let savedMode: 'sandbox' | 'live' | undefined;
       try {
         const snap = await getDoc(doc(db, 'app_settings', 'payat_public'));
-        if (snap.exists() && snap.data()?.apiUrl) {
-          targetApiUrl = String(snap.data().apiUrl).trim();
+        if (snap.exists()) {
+          const sData = snap.data() || {};
+          if (sData?.apiUrl) targetApiUrl = String(sData.apiUrl).trim();
+          if (sData?.merchantId) savedMerchantId = String(sData.merchantId).trim();
+          if (sData?.terminalId) savedTerminalId = String(sData.terminalId).trim();
+          if (sData?.mode === 'sandbox' || sData?.mode === 'live') savedMode = sData.mode;
         }
       } catch {}
 
       const cleanPhone = currentUser.phone || '0821234567';
       const cleanName = currentUser.fullName || currentUser.name || 'Wallet User';
+      const orderNumber = `TOPUP-${Date.now().toString(36).toUpperCase()}`;
+      const originBase =
+        typeof window !== 'undefined' &&
+        window.location?.origin &&
+        /^https:\/\/.+/i.test(window.location.origin)
+          ? window.location.origin
+          : '';
+      const amountInCents = Math.round(amt * 100);
+      const successUrl = originBase
+        ? `${originBase}/checkout/success?type=wallet_topup&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+        : undefined;
+      const failureUrl = originBase
+        ? `${originBase}/checkout/failed?type=wallet_topup&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+        : undefined;
 
-      const res = await fetch('/api/payat/create-checkout', {
+      const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          amount: amt,
+          amountInRands: amt,
+          orderNumber,
+          description: `Wristband Wallet Top-Up R${amt.toFixed(2)}`,
+          customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
           customerName: cleanName,
           customerPhone: cleanPhone,
-          apiUrl: targetApiUrl,
-          itemDescription: `Wristband Wallet Top-Up R${amt.toFixed(2)}`,
-          returnUrl: `${window.location.origin}/checkout/success?type=wallet_topup`,
-          cancelUrl: `${window.location.origin}/checkout/failed`,
+          customerEmail: currentUser?.email || undefined,
+          merchantId: savedMerchantId || undefined,
+          terminalId: savedTerminalId,
+          apiUrl: targetApiUrl || undefined,
+          mode: savedMode,
+          successUrl,
+          failureUrl,
+          cancelUrl: failureUrl ? `${failureUrl}&cancelled=1` : undefined,
         }),
       });
 
@@ -58,11 +93,46 @@ export const PayshapTopUpPage: React.FC = () => {
         throw new Error(data?.error || `Pay@ E-Pay server returned HTTP ${res.status}`);
       }
 
+      const paymentKey = String(data.paymentKey || data.sessionId || '');
+      const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
+      const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
+
+      try {
+        localStorage.setItem(
+          'ub_pending_payat_order',
+          JSON.stringify({
+            orderType: 'wallet_topup',
+            orderDocId: resolvedRef,
+            orderNumber: resolvedRef,
+            paymentKey,
+            sessionId: paymentKey,
+            accountNumber: data.accountNumber,
+            expiresAt: data.expiresAt,
+            totalRands: amt,
+            mode: resolvedMode,
+            paymentUrl: data.paymentUrl,
+            attendeeName: cleanName,
+            timestamp: Date.now(),
+          })
+        );
+      } catch {}
+
+      if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
+        window.location.assign(data.paymentUrl);
+        return;
+      }
+
+      topUpFinalizedRef.current = false;
       setPayAtResult({
-        orderDocId: data.orderId || `topup_${Date.now()}`,
-        orderNumber: data.orderNumber || `TP-${Math.floor(100000 + Math.random() * 900000)}`,
+        orderDocId: resolvedRef,
+        orderNumber: resolvedRef,
         totalRands: amt,
-        paymentUrl: data.paymentUrl,
+        paymentUrl: String(data.paymentUrl),
+        paymentKey,
+        sessionId: paymentKey,
+        accountNumber: data.accountNumber,
+        expiresAt: data.expiresAt,
+        mode: resolvedMode,
       });
     } catch (err: any) {
       setError(err?.message || 'Failed to initialize Pay@ E-Pay top-up session.');
@@ -76,11 +146,29 @@ export const PayshapTopUpPage: React.FC = () => {
       {payAtResult && (
         <PayAtWebViewModal
           isOpen={true}
+          orderType="wallet_topup"
           orderDocId={payAtResult.orderDocId}
           orderNumber={payAtResult.orderNumber}
           totalRands={payAtResult.totalRands}
           paymentUrl={payAtResult.paymentUrl}
-          onPaymentSuccess={() => {
+          paymentKey={payAtResult.paymentKey}
+          sessionId={payAtResult.sessionId}
+          accountNumber={payAtResult.accountNumber}
+          expiresAt={payAtResult.expiresAt}
+          mode={payAtResult.mode}
+          eventTitle="Wristband Wallet Top-Up"
+          ticketTier={`R${payAtResult.totalRands.toFixed(2)} Credit`}
+          successHeading="Wallet Topped Up!"
+          successActionLabel="View Wallet"
+          onPaymentSuccess={async () => {
+            if (topUpFinalizedRef.current) return;
+            topUpFinalizedRef.current = true;
+            await topUpWallet(payAtResult.totalRands, `Pay@ Gateway (${payAtResult.orderNumber})`);
+            try {
+              localStorage.removeItem('ub_pending_payat_order');
+            } catch {}
+          }}
+          onViewTicket={() => {
             setPayAtResult(null);
             navigateTo('/wallet');
           }}

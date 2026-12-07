@@ -263,7 +263,7 @@ export const StoresPage: React.FC = () => {
     if (authGateTarget) {
       setPendingCheckoutTarget(authGateTarget);
     }
-    navigateTo('/login');
+    navigateTo('/register');
   };
 
   const handleProceedToLogin = () => {
@@ -416,18 +416,13 @@ export const StoresPage: React.FC = () => {
                   onClick={() => navigateTo(`/stores/${store.id}`)}
                   className="bg-[#141414] border border-white/10 hover:border-[#FACC15] rounded-xl overflow-hidden shadow-lg flex flex-col cursor-pointer transition active:scale-95 group"
                 >
-                  <div className="relative h-28 w-full bg-zinc-800">
+                  <div className="relative h-28 w-full bg-zinc-800 overflow-hidden">
                     <img
                       src={store.imageUrl}
                       alt={store.name}
                       className="w-full h-full object-cover group-hover:scale-105 transition"
                       loading="lazy"
                     />
-                    <div className="absolute top-1.5 left-1.5">
-                      <span className="bg-black/75 text-white text-[8px] font-bold uppercase px-1.5 py-0.5 rounded backdrop-blur-xs">
-                        {store.location || 'Limpopo'}
-                      </span>
-                    </div>
                     <div className="absolute top-1.5 right-1.5">
                       <span
                         className={`text-[8px] font-bold uppercase px-1.5 py-0.5 rounded-full flex items-center gap-1 backdrop-blur-xs shadow ${
@@ -439,10 +434,14 @@ export const StoresPage: React.FC = () => {
                       </span>
                     </div>
                   </div>
-                  <div className="p-2">
+                  <div className="p-2.5">
                     <h4 className="text-xs font-bold text-white truncate">{store.name}</h4>
-                    <p className="text-[10px] text-gray-400 mt-0.5 truncate">{store.description || 'Cashless venue'}</p>
-                    <span className="text-[#FACC15] font-bold text-[10px] mt-1 block">
+                    <div className="flex items-center gap-1 text-[10px] text-gray-400 mt-0.5">
+                      <MapPin className="w-3 h-3 text-[#FACC15] shrink-0" />
+                      <span className="truncate">{store.location || 'Limpopo'}</span>
+                    </div>
+                    <p className="text-[10px] text-gray-500 mt-0.5 truncate">{store.description || 'Cashless venue'}</p>
+                    <span className="text-[#FACC15] font-bold text-[10px] mt-1.5 block">
                       Explore Store ➔
                     </span>
                   </div>
@@ -808,11 +807,19 @@ export const StoresPage: React.FC = () => {
             <div className="space-y-2 pt-2">
               <button
                 type="button"
-                onClick={handleProceedToLogin}
+                onClick={handleProceedToRegister}
                 className="w-full py-3 bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs rounded-2xl shadow-xl transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
               >
-                <span>Log In</span>
+                <span>Create Account / Register</span>
                 <ArrowRight className="w-4 h-4 stroke-[3]" />
+              </button>
+
+              <button
+                type="button"
+                onClick={handleProceedToLogin}
+                className="w-full py-2.5 bg-white/5 hover:bg-white/10 border border-white/15 text-white font-bold text-xs rounded-2xl transition cursor-pointer flex items-center justify-center gap-1.5 active:scale-95"
+              >
+                <span>Already have an account? Log In</span>
               </button>
 
               <button

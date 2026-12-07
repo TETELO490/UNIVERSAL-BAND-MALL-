@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { pickRealContact } from '../../utils/nativePermissions';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
 
 export const BuyTicketModal: React.FC = () => {
   const {
@@ -231,7 +232,7 @@ export const BuyTicketModal: React.FC = () => {
           ? `${originBase}/checkout/failed?ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
           : undefined;
 
-        const res = await fetch('/api/payat/create-checkout', {
+        const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -288,7 +289,7 @@ export const BuyTicketModal: React.FC = () => {
 
         if (ticketId && (paymentKey || resolvedRef)) {
           await Promise.race([
-            fetch('/api/payat/attach-ticket', {
+            fetch(resolveApiUrl('/api/payat/attach-ticket'), {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({
@@ -325,9 +326,8 @@ export const BuyTicketModal: React.FC = () => {
           );
         } catch {}
 
-        // Redirect top-level browser directly to Pay@ E-Pay payment link (https://e.payat.io/...)
-        const inIframe = typeof window !== 'undefined' && window.self !== window.top;
-        if (!inIframe && typeof window !== 'undefined') {
+        // Redirect standalone web browsers directly, while iframes and native APKs stay on PayAtWebViewModal
+        if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
           window.location.assign(paymentUrl);
           return;
         }

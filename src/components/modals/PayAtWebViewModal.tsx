@@ -26,6 +26,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { isUserVerifiedAdminSession } from '../../utils/legacyCleanup';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
 
 export interface PayAtWebViewModalProps {
   isOpen: boolean;
@@ -41,7 +42,10 @@ export interface PayAtWebViewModalProps {
   accountNumber?: string;
   expiresAt?: string;
   mode?: 'sandbox' | 'live';
-  onPaymentSuccess?: () => void;
+  orderType?: 'ticket' | 'store_order' | 'food_preorder' | 'food_reservation' | 'wallet_topup';
+  successHeading?: string;
+  successActionLabel?: string;
+  onPaymentSuccess?: () => void | Promise<void>;
   onViewTicket?: () => void;
   onClose: () => void;
 }
@@ -60,6 +64,9 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
   accountNumber,
   expiresAt,
   mode,
+  orderType = 'ticket',
+  successHeading,
+  successActionLabel,
   onPaymentSuccess,
   onViewTicket,
   onClose,
@@ -75,9 +82,9 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
 
   const approvedTriggeredRef = React.useRef(false);
 
-  // Real-time Supabase listener on ticket row
+  // Real-time Supabase listener on ticket row (for ticket purchases)
   useEffect(() => {
-    if (!isOpen || !orderDocId) return;
+    if (!isOpen || !orderDocId || orderType !== 'ticket') return;
     const unsub = onSnapshot(
       doc(db, 'tickets', orderDocId),
       (snap) => {
@@ -88,7 +95,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
             setIsApproved(true);
             if (onPaymentSuccess && !approvedTriggeredRef.current) {
               approvedTriggeredRef.current = true;
-              onPaymentSuccess();
+              void onPaymentSuccess();
             }
           }
         }
@@ -99,7 +106,93 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
       }
     );
     return () => unsub();
-  }, [isOpen, orderDocId, onPaymentSuccess]);
+  }, [isOpen, orderDocId, orderType, onPaymentSuccess]);
+
+  // Gentle 8s auto-poll per E-Pay OpenAPI spec recommendations while modal is open and unfinalized
+  useEffect(() => {
+    if (!isOpen || isApproved || !(paymentKey || sessionId)) return;
+    const timer = setInterval(() => {
+      void fetch(resolveApiUrl('/api/payat/verify-payment'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentKey: paymentKey || sessionId,
+          reference: orderNumber,
+          sessionId: paymentKey || sessionId,
+          ticketId: orderType === 'ticket' ? orderDocId : undefined,
+          mode,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(async (verifyData) => {
+          if (!verifyData) return;
+          if (verifyData.verified) {
+            if (orderDocId && orderType === 'ticket') {
+              await updateTicketPaymentStatus(
+                orderDocId,
+                'PAID',
+                `Pay@ E-Pay Verified (${verifyData.transactionId || orderNumber})`
+              );
+            }
+            setIsApproved(true);
+            if (onPaymentSuccess && !approvedTriggeredRef.current) {
+              approvedTriggeredRef.current = true;
+              await onPaymentSuccess();
+            }
+          } else if (verifyData.failed) {
+            const failDetail =
+              verifyData?.lastFailedResult?.networkErrorMessage ||
+              verifyData?.lastFailedResult?.errorCode ||
+              `Payment link status: ${verifyData.status}`;
+            setStatusMessage(failDetail);
+          }
+        })
+        .catch(() => {});
+    }, 8000);
+    return () => clearInterval(timer);
+  }, [isOpen, isApproved, paymentKey, sessionId, orderNumber, orderDocId, orderType, mode, onPaymentSuccess, updateTicketPaymentStatus]);
+
+  // Instant re-check when returning to the APK or browser tab after paying in external browser
+  useEffect(() => {
+    if (!isOpen || isApproved || !(paymentKey || sessionId)) return;
+    const triggerCheck = () => {
+      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+      void fetch(resolveApiUrl('/api/payat/verify-payment'), {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          paymentKey: paymentKey || sessionId,
+          reference: orderNumber,
+          sessionId: paymentKey || sessionId,
+          ticketId: orderType === 'ticket' ? orderDocId : undefined,
+          mode,
+        }),
+      })
+        .then((r) => (r.ok ? r.json() : null))
+        .then(async (verifyData) => {
+          if (!verifyData?.verified) return;
+          if (orderDocId && orderType === 'ticket') {
+            await updateTicketPaymentStatus(
+              orderDocId,
+              'PAID',
+              `Pay@ E-Pay Verified (${verifyData.transactionId || orderNumber})`
+            );
+          }
+          setIsApproved(true);
+          if (onPaymentSuccess && !approvedTriggeredRef.current) {
+            approvedTriggeredRef.current = true;
+            await onPaymentSuccess();
+          }
+        })
+        .catch(() => {});
+    };
+    window.addEventListener('focus', triggerCheck);
+    document.addEventListener('visibilitychange', triggerCheck);
+    return () => {
+      window.removeEventListener('focus', triggerCheck);
+      document.removeEventListener('visibilitychange', triggerCheck);
+    };
+  }, [isOpen, isApproved, paymentKey, sessionId, orderNumber, orderDocId, orderType, mode, onPaymentSuccess, updateTicketPaymentStatus]);
 
   if (!isOpen) return null;
 
@@ -116,62 +209,18 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
     window.location.assign(paymentUrl);
   };
 
-  // Gentle 8s auto-poll per E-Pay OpenAPI spec recommendations while modal is open and unfinalized
-  useEffect(() => {
-    if (!isOpen || isApproved || !(paymentKey || sessionId)) return;
-    const timer = setInterval(() => {
-      void fetch('/api/payat/verify-payment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          paymentKey: paymentKey || sessionId,
-          reference: orderNumber,
-          sessionId: paymentKey || sessionId,
-          ticketId: orderDocId,
-          mode,
-        }),
-      })
-        .then((r) => (r.ok ? r.json() : null))
-        .then(async (verifyData) => {
-          if (!verifyData) return;
-          if (verifyData.verified) {
-            if (orderDocId) {
-              await updateTicketPaymentStatus(
-                orderDocId,
-                'PAID',
-                `Pay@ E-Pay Verified (${verifyData.transactionId || orderNumber})`
-              );
-            }
-            setIsApproved(true);
-            if (onPaymentSuccess && !approvedTriggeredRef.current) {
-              approvedTriggeredRef.current = true;
-              onPaymentSuccess();
-            }
-          } else if (verifyData.failed) {
-            const failDetail =
-              verifyData?.lastFailedResult?.networkErrorMessage ||
-              verifyData?.lastFailedResult?.errorCode ||
-              `Payment link status: ${verifyData.status}`;
-            setStatusMessage(failDetail);
-          }
-        })
-        .catch(() => {});
-    }, 8000);
-    return () => clearInterval(timer);
-  }, [isOpen, isApproved, paymentKey, sessionId, orderNumber, orderDocId, mode, onPaymentSuccess, updateTicketPaymentStatus]);
-
   const handleCheckStatus = async () => {
     setCheckingStatus(true);
     setStatusMessage('Checking Pay@ E-Pay payment status...');
     try {
-      const verifyRes = await fetch('/api/payat/verify-payment', {
+      const verifyRes = await fetch(resolveApiUrl('/api/payat/verify-payment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           paymentKey: paymentKey || sessionId,
           reference: orderNumber,
           sessionId: paymentKey || sessionId,
-          ticketId: orderDocId,
+          ticketId: orderType === 'ticket' ? orderDocId : undefined,
           mode,
         }),
       }).catch(() => null);
@@ -179,7 +228,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
       if (verifyRes && verifyRes.ok) {
         const verifyData = await verifyRes.json().catch(() => ({}));
         if (verifyData?.verified) {
-          if (orderDocId) {
+          if (orderDocId && orderType === 'ticket') {
             await updateTicketPaymentStatus(
               orderDocId,
               'PAID',
@@ -189,7 +238,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
           setIsApproved(true);
           if (onPaymentSuccess && !approvedTriggeredRef.current) {
             approvedTriggeredRef.current = true;
-            onPaymentSuccess();
+            await onPaymentSuccess();
           }
           return;
         }
@@ -213,7 +262,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
         }
       }
 
-      if (orderDocId && !isFirestoreQuotaExceeded()) {
+      if (orderDocId && orderType === 'ticket' && !isFirestoreQuotaExceeded()) {
         const snap = await getDoc(doc(db, 'tickets', orderDocId));
         if (snap.exists()) {
           const pStatus = String(snap.data()?.paymentStatus || '').toUpperCase();
@@ -221,7 +270,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
             setIsApproved(true);
             if (onPaymentSuccess && !approvedTriggeredRef.current) {
               approvedTriggeredRef.current = true;
-              onPaymentSuccess();
+              await onPaymentSuccess();
             }
             return;
           }
@@ -252,7 +301,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
         }
       } catch {}
 
-      const res = await fetch('/api/payat/cancel-payment', {
+      const res = await fetch(resolveApiUrl('/api/payat/cancel-payment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeader },
         body: JSON.stringify({ paymentKey: activeKey, mode }),
@@ -262,7 +311,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
         setStatusMessage(data?.error || 'Payment link cannot be cancelled right now.');
         return;
       }
-      if (orderDocId && !isFirestoreQuotaExceeded()) {
+      if (orderDocId && orderType === 'ticket' && !isFirestoreQuotaExceeded()) {
         await updateDoc(doc(db, 'tickets', orderDocId), {
           paymentStatus: 'CANCELLED',
         }).catch(() => {});
@@ -288,7 +337,14 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
               <Sparkles className="w-3 h-3" />
               <span>Pay@ Gateway Confirmed</span>
             </div>
-            <h2 className="text-2xl font-black text-white">Ticket Issued!</h2>
+            <h2 className="text-2xl font-black text-white">
+              {successHeading ||
+                (orderType === 'ticket'
+                  ? 'Ticket Issued!'
+                  : orderType === 'wallet_topup'
+                  ? 'Wallet Topped Up!'
+                  : 'Order Confirmed!')}
+            </h2>
             <p className="text-xs text-gray-300">
               Payment of <strong className="text-white">{formattedRands}</strong> via Pay@ Gateway was verified.
             </p>
@@ -296,18 +352,24 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
 
           <div className="bg-black/60 border border-white/10 rounded-2xl p-3 text-left space-y-1">
             <div className="flex justify-between text-[11px]">
-              <span className="text-gray-400">Ticket Reference</span>
+              <span className="text-gray-400">
+                {orderType === 'ticket' ? 'Ticket Reference' : 'Reference'}
+              </span>
               <span className="text-white font-mono font-bold">{orderNumber}</span>
             </div>
             {eventTitle && (
               <div className="flex justify-between text-[11px]">
-                <span className="text-gray-400">Event</span>
+                <span className="text-gray-400">
+                  {orderType === 'ticket' ? 'Event' : 'Details'}
+                </span>
                 <span className="text-white font-bold truncate max-w-[180px]">{eventTitle}</span>
               </div>
             )}
             {ticketTier && (
               <div className="flex justify-between text-[11px]">
-                <span className="text-gray-400">Tier</span>
+                <span className="text-gray-400">
+                  {orderType === 'ticket' ? 'Tier' : 'Summary'}
+                </span>
                 <span className="text-[#FACC15] font-bold">{ticketTier}</span>
               </div>
             )}
@@ -324,7 +386,14 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
             }}
             className="w-full min-h-[50px] bg-emerald-500 hover:bg-emerald-400 text-black font-black text-sm rounded-2xl transition cursor-pointer shadow-lg shadow-emerald-500/25 flex items-center justify-center gap-2"
           >
-            <span>Show My Ticket Pass</span>
+            <span>
+              {successActionLabel ||
+                (orderType === 'ticket'
+                  ? 'Show My Ticket Pass'
+                  : orderType === 'wallet_topup'
+                  ? 'View Wallet'
+                  : 'View Order Pass')}
+            </span>
             <ChevronRight className="w-4 h-4 stroke-[3]" />
           </button>
         </div>
@@ -415,7 +484,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
           </div>
 
           {paymentUrl && (
-            typeof window !== 'undefined' && window.self !== window.top ? (
+            shouldUseHostedPayAtModal() ? (
               <a
                 href={paymentUrl}
                 target="_blank"
@@ -464,7 +533,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
             <button
               type="button"
               onClick={async () => {
-                if (orderDocId) {
+                if (orderDocId && orderType === 'ticket') {
                   await updateDoc(doc(db, 'tickets', orderDocId), {
                     paymentStatus: 'PAID',
                     status: 'valid',
@@ -476,12 +545,15 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                   );
                 }
                 setIsApproved(true);
-                if (onPaymentSuccess) onPaymentSuccess();
+                if (onPaymentSuccess && !approvedTriggeredRef.current) {
+                  approvedTriggeredRef.current = true;
+                  await onPaymentSuccess();
+                }
               }}
               className="w-full min-h-[42px] bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-xs rounded-2xl flex items-center justify-center gap-2 transition cursor-pointer"
             >
               <CheckCircle2 className="w-4 h-4 text-amber-300" />
-              <span>Admin: Manually Approve Ticket</span>
+              <span>Admin: Manually Approve Payment</span>
             </button>
           )}
         </div>

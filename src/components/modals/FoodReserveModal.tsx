@@ -21,6 +21,8 @@ import { searchCustomerByIdOrPhone, VerifiedCustomerProfile } from '../../utils/
 import { doc, collection, setDoc, serverTimestamp, db } from '../../supabase';
 import confetti from 'canvas-confetti';
 import { resolveCustomerQrId } from '../../utils/customerQr';
+import { PayAtWebViewModal } from './PayAtWebViewModal';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
 
 interface FoodReserveModalProps {
   item: MenuItemDoc;
@@ -49,11 +51,26 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
   const [confirmedRecipient, setConfirmedRecipient] = useState<VerifiedCustomerProfile | null>(null);
 
   // Completed reservation state
+  const [paymentMethod, setPaymentMethod] = useState<'payat' | 'wallet'>('payat');
   const [isProcessingOrder, setIsProcessingOrder] = useState<boolean>(false);
   const [completedOrder, setCompletedOrder] = useState<any | null>(null);
   const [copiedId, setCopiedId] = useState<boolean>(false);
   const [removedIngredients, setRemovedIngredients] = useState<string[]>([]);
   const [reservationError, setReservationError] = useState<string | null>(null);
+  const [payAtResult, setPayAtResult] = useState<{
+    orderDocId: string;
+    orderNumber: string;
+    totalRands: number;
+    paymentUrl: string;
+    paymentKey?: string;
+    sessionId?: string;
+    accountNumber?: string;
+    expiresAt?: string;
+    mode?: 'sandbox' | 'live';
+    reservationPayload: any;
+    txPayload: any;
+  } | null>(null);
+  const payAtReserveFinalizedRef = React.useRef<boolean>(false);
 
   const rawPrice = typeof item.price === 'string' ? parseFloat(item.price.replace(/[^\d.]/g, '')) : item.price;
   const unitPrice = isNaN(rawPrice) ? 50 : rawPrice;
@@ -96,6 +113,59 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
     }
   };
 
+  const finalizeReservationAfterPayment = async (
+    reservationPayload: any,
+    txPayload: any,
+    debitWallet: boolean
+  ) => {
+    const resRef = doc(db, 'reservations', reservationPayload.id);
+    await setDoc(resRef, {
+      ...reservationPayload,
+      paidAt: serverTimestamp(),
+    });
+
+    if (debitWallet) {
+      await topUpWallet(-totalPrice, `Food Reservation (${store.name})`);
+    }
+
+    try {
+      const txRef = doc(collection(db, 'transactions'));
+      await setDoc(txRef, {
+        ...txPayload,
+        timestamp: serverTimestamp(),
+        createdAt: new Date().toISOString(),
+      });
+
+      const existingTx = JSON.parse(localStorage.getItem('ub_spending_history') || '[]');
+      existingTx.unshift({
+        id: txRef.id,
+        userId: currentUser.id,
+        date: new Date().toISOString(),
+        type: txPayload.type,
+        description: txPayload.description,
+        amount: txPayload.amount,
+        paymentMethod: txPayload.paymentMethod,
+        status: 'Paid',
+        storeName: store.name,
+        reference: reservationPayload.collectionCode,
+      });
+      localStorage.setItem('ub_spending_history', JSON.stringify(existingTx));
+    } catch (e) {
+      console.warn('Transaction log error:', e);
+    }
+
+    try {
+      confetti({
+        particleCount: 60,
+        spread: 70,
+        origin: { y: 0.6 },
+      });
+    } catch {}
+
+    setCompletedOrder(reservationPayload);
+    onSuccess?.();
+  };
+
   // Complete Reservation
   const handleCompleteReservation = async () => {
     setReservationError(null);
@@ -104,15 +174,18 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
       return;
     }
 
-    // If reserve for other is enabled, require confirmed recipient
     if (reserveForOther && !confirmedRecipient) {
       setRecipientError('Please verify and confirm the person you are reserving for before proceeding.');
       return;
     }
 
-    // Check wallet balance
-    if (currentUser.walletBalance < totalPrice) {
-      setReservationError(`Insufficient wallet balance (R${currentUser.walletBalance.toFixed(2)}). Please top up at least R${(totalPrice - currentUser.walletBalance).toFixed(2)}.`);
+    if (paymentMethod === 'wallet' && currentUser.walletBalance < totalPrice) {
+      setReservationError(`Insufficient wallet balance (R${currentUser.walletBalance.toFixed(2)}). Please top up or select Pay@ Gateway.`);
+      return;
+    }
+
+    if (paymentMethod === 'payat' && totalPrice < 5) {
+      setReservationError(`Pay@ Gateway requires a minimum payment of R5.00 (currently R${totalPrice.toFixed(2)}). Increase quantity or use Wallet.`);
       return;
     }
 
@@ -150,8 +223,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
         allowIngredientRemoval: item.allowIngredientRemoval,
         removedIngredients,
         status: 'paid',
-        paidAt: serverTimestamp(),
-        // Advanced Customer ID System fields
+        paymentMethod: paymentMethod === 'payat' ? 'Pay@ Gateway' : 'Wallet',
         customerId: activeCustomerId,
         customerName: activeCustomerName,
         customerPhoto: activeCustomerPhoto,
@@ -164,61 +236,105 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
         collectionNote: 'Show your Profile ONE QR or ID at the counter to collect',
       };
 
-      await setDoc(resRef, reservationPayload);
+      const txPayload = {
+        userId: currentUser.id,
+        customerId: activeCustomerId,
+        customerName: activeCustomerName,
+        type: item.category === 'drink' ? 'drink' : 'food',
+        description: `Reserved ${quantity}x ${item.name} at ${store.name}`,
+        amount: totalPrice,
+        storeId: store.id,
+        storeName: store.name,
+        paymentMethod: paymentMethod === 'payat' ? 'Pay@ Gateway' : 'Wallet',
+        status: 'Paid',
+        reference: collectionCode,
+      };
 
-      // Debit wallet balance
-      await topUpWallet(-totalPrice);
+      if (paymentMethod === 'payat') {
+        const orderNumber = `RES-${Date.now().toString().slice(-8)}`;
+        const originBase =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https:\/\/.+/i.test(window.location.origin)
+            ? window.location.origin
+            : '';
+        const amountInCents = Math.round(totalPrice * 100);
+        const successUrl = originBase
+          ? `${originBase}/checkout/success?type=food_reservation&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+        const failureUrl = originBase
+          ? `${originBase}/checkout/failed?type=food_reservation&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
 
-      // Record Spending Transaction
-      try {
-        const txRef = doc(collection(db, 'transactions'));
-        await setDoc(txRef, {
-          userId: currentUser.id,
-          customerId: activeCustomerId,
-          customerName: activeCustomerName,
-          type: item.category === 'drink' ? 'drink' : 'food',
-          description: `Reserved ${quantity}x ${item.name} at ${store.name}`,
-          amount: totalPrice,
-          storeId: store.id,
-          storeName: store.name,
-          paymentMethod: 'Wallet',
-          status: 'Paid',
-          reference: collectionCode,
-          timestamp: serverTimestamp(),
-          createdAt: new Date().toISOString(),
+        const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            amountInRands: totalPrice,
+            orderNumber,
+            description: `Food Reservation: ${quantity}x ${item.name} (${store.name})`,
+            customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+            customerName: activeCustomerName,
+            customerPhone: currentUser.phone || undefined,
+            customerEmail: currentUser.email || undefined,
+            successUrl,
+            failureUrl,
+            cancelUrl: failureUrl ? `${failureUrl}&cancelled=1` : undefined,
+          }),
         });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok || !data?.success || !data?.paymentUrl) {
+          throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
+        }
 
-        // Local cache of spending transactions (strictly scoped by userId)
-        const existingTx = JSON.parse(localStorage.getItem('ub_spending_history') || '[]');
-        existingTx.unshift({
-          id: txRef.id,
-          userId: currentUser.id,
-          date: new Date().toISOString(),
-          type: item.category === 'drink' ? 'drink' : 'food',
-          description: `Reserved ${quantity}x ${item.name} at ${store.name}`,
-          amount: totalPrice,
-          paymentMethod: 'Wallet',
-          status: 'Paid',
-          storeName: store.name,
-          reference: collectionCode,
+        const paymentKey = String(data.paymentKey || data.sessionId || '');
+        const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
+        const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
+
+        try {
+          localStorage.setItem(
+            'ub_pending_payat_order',
+            JSON.stringify({
+              orderType: 'food_reservation',
+              orderDocId: resolvedRef,
+              orderNumber: resolvedRef,
+              paymentKey,
+              sessionId: paymentKey,
+              accountNumber: data.accountNumber,
+              expiresAt: data.expiresAt,
+              totalRands: totalPrice,
+              mode: resolvedMode,
+              paymentUrl: data.paymentUrl,
+              reservationPayload,
+              txPayload,
+              timestamp: Date.now(),
+            })
+          );
+        } catch {}
+
+        if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
+          window.location.assign(data.paymentUrl);
+          return;
+        }
+
+        payAtReserveFinalizedRef.current = false;
+        setPayAtResult({
+          orderDocId: resolvedRef,
+          orderNumber: resolvedRef,
+          totalRands: totalPrice,
+          paymentUrl: String(data.paymentUrl),
+          paymentKey,
+          sessionId: paymentKey,
+          accountNumber: data.accountNumber,
+          expiresAt: data.expiresAt,
+          mode: resolvedMode,
+          reservationPayload,
+          txPayload,
         });
-        localStorage.setItem('ub_spending_history', JSON.stringify(existingTx));
-      } catch (e) {
-        console.warn('Transaction log error:', e);
+        return;
       }
 
-      confetti({
-        particleCount: 60,
-        spread: 70,
-        origin: { y: 0.6 },
-      });
-
-      setCompletedOrder({
-        ...reservationPayload,
-        id: resRef.id,
-      });
-
-      onSuccess?.();
+      await finalizeReservationAfterPayment(reservationPayload, txPayload, true);
     } catch (err: any) {
       setReservationError('Error creating reservation: ' + (err?.message || 'Unknown error'));
     } finally {
@@ -696,16 +812,38 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
                 )}
               </div>
 
-              {/* Wallet Balance Check & Action */}
+              {/* Payment Method Selector + Balance Check */}
               <div className="pt-2 border-t border-white/10 space-y-3">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="text-gray-400">Wallet Balance:</span>
-                  <span className="font-bold text-white">R{currentUser.walletBalance.toFixed(2)}</span>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('payat')}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      paymentMethod === 'payat'
+                        ? 'bg-[#FACC15] text-black border-[#FACC15] shadow-md'
+                        : 'bg-[#1A1A1A] text-gray-200 border-white/15 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="text-xs font-black">Pay@ Gateway</div>
+                    <div className="text-[10px] opacity-80">Card, EFT, QR</div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPaymentMethod('wallet')}
+                    className={`p-2.5 rounded-xl border text-left transition cursor-pointer ${
+                      paymentMethod === 'wallet'
+                        ? 'bg-[#FACC15] text-black border-[#FACC15] shadow-md'
+                        : 'bg-[#1A1A1A] text-gray-200 border-white/15 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="text-xs font-black">Wallet</div>
+                    <div className="text-[10px] opacity-80">R{currentUser.walletBalance.toFixed(2)}</div>
+                  </button>
                 </div>
 
                 <div className="flex items-center justify-between text-sm font-black">
                   <span className="text-gray-300">Total Due:</span>
-                  <span className="text-[#FACC15] text-lg">R{totalPrice.toFixed(0)}</span>
+                  <span className="text-[#FACC15] text-lg">R{totalPrice.toFixed(2)}</span>
                 </div>
 
                 {removedIngredients.length > 0 ? (
@@ -741,11 +879,15 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
                   {isProcessingOrder ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>Reserving Order...</span>
+                      <span>{paymentMethod === 'payat' ? 'Connecting to Pay@ Gateway...' : 'Reserving Order...'}</span>
                     </>
                   ) : (
                     <>
-                      <span>Pay & Complete Reservation (R{totalPrice.toFixed(0)})</span>
+                      <span>
+                        {paymentMethod === 'payat'
+                          ? `Pay R${totalPrice.toFixed(2)} via Pay@ Gateway`
+                          : `Pay R${totalPrice.toFixed(2)} with Wallet`}
+                      </span>
                       <ArrowRight className="w-4 h-4 stroke-[3]" />
                     </>
                   )}
@@ -755,6 +897,41 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           )}
         </div>
       </div>
+
+      {payAtResult && (
+        <PayAtWebViewModal
+          isOpen={true}
+          orderType="food_reservation"
+          orderDocId={payAtResult.orderDocId}
+          orderNumber={payAtResult.orderNumber}
+          totalRands={payAtResult.totalRands}
+          paymentUrl={payAtResult.paymentUrl}
+          paymentKey={payAtResult.paymentKey}
+          sessionId={payAtResult.sessionId}
+          accountNumber={payAtResult.accountNumber}
+          expiresAt={payAtResult.expiresAt}
+          mode={payAtResult.mode}
+          eventTitle={store.name}
+          ticketTier={`${quantity}x ${item.name}`}
+          attendeeName={payAtResult.reservationPayload.customerName}
+          successHeading="Reservation Confirmed!"
+          successActionLabel="View Reservation Pass"
+          onPaymentSuccess={async () => {
+            if (payAtReserveFinalizedRef.current) return;
+            payAtReserveFinalizedRef.current = true;
+            await finalizeReservationAfterPayment(
+              payAtResult.reservationPayload,
+              payAtResult.txPayload,
+              false
+            );
+            try {
+              localStorage.removeItem('ub_pending_payat_order');
+            } catch {}
+            setPayAtResult(null);
+          }}
+          onClose={() => setPayAtResult(null)}
+        />
+      )}
     </div>
   );
 };

@@ -1,0 +1,7 @@
+project_id = "oezdxdrzlthjjsxpcrrc"
+
+[functions.pay-notification]
+verify_jwt = false
+
+[functions.payat-webhook]
+verify_jwt = false

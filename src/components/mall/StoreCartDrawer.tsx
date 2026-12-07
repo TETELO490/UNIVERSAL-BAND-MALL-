@@ -1,12 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { CartItem } from '../../types';
-import {
-  createSnapScanPayment,
-  openSnapScanLink,
-  recordSnapScanOrder,
-} from '../../utils/snapscanHelper';
-import { SnapScanWebViewModal } from '../modals/SnapScanWebViewModal';
+
 import {
   X,
   Trash2,
@@ -38,6 +33,8 @@ import {
 } from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
+import { PayAtWebViewModal } from '../modals/PayAtWebViewModal';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -125,38 +122,24 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     return currentUser?.phone || localStorage.getItem('ub_checkout_phone') || '';
   });
   
-  const [paymentMethod, setPaymentMethod] = useState<'SnapScan' | 'Wallet'>('SnapScan');
-  const [snapScanConfirmation, setSnapScanConfirmation] = useState<{
-    orderDocId: string;
-    orderNumber: string;
-    totalRands: number;
-    pressedPayLabel: string;
-    attempts: string[];
-    snapUrl: string;
-    orderPayload: {
-      storeId: string;
-      storeName: string;
-      storeLocation: string;
-      storeOwnerId?: string;
-      storeLat?: number;
-      storeLng?: number;
-      customerPhone: string;
-      customerName: string;
-      collectionDate: string;
-      walletDeduction: number;
-      checkoutType: 'COLLECTION' | 'DELIVERY';
-      deliveryAddress?: string;
-      deliveryPhone?: string;
-      deliveryFee: number;
-      deliveryLat?: number;
-      deliveryLng?: number;
-      gpsAccuracy?: number;
-    };
-  } | null>(null);
-  const snapOrderFinalizedRef = React.useRef<boolean>(false);
+  const [paymentMethod, setPaymentMethod] = useState<'PayAt' | 'Wallet'>('PayAt');
+
   const [useWalletBalance, setUseWalletBalance] = useState<boolean>(true);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [payAtResult, setPayAtResult] = useState<{
+    orderDocId: string;
+    orderNumber: string;
+    totalRands: number;
+    paymentUrl: string;
+    paymentKey?: string;
+    sessionId?: string;
+    accountNumber?: string;
+    expiresAt?: string;
+    mode?: 'sandbox' | 'live';
+    orderPayload: any;
+  } | null>(null);
+  const payAtFinalizedRef = React.useRef<boolean>(false);
 
   // Delivery Location states
   const [isDetectingLocation, setIsDetectingLocation] = useState<boolean>(false);
@@ -394,7 +377,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
     if (paymentMethod === 'Wallet' && currentWalletBalance < total) {
       setErrorMessage(
-        `Insufficient wallet balance (Need R${total.toFixed(2)}, available R${currentWalletBalance.toFixed(2)}). Top up your wallet or select Pay with SnapScan.`
+        `Insufficient wallet balance (Need R${total.toFixed(2)}, available R${currentWalletBalance.toFixed(2)}). Top up your wallet or select Pay@ Gateway.`
       );
       return;
     }
@@ -457,34 +440,102 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         gpsAccuracy: realLoc?.accuracy,
       };
 
-      if (paymentMethod === 'SnapScan') {
+      if (paymentMethod === 'PayAt') {
         const payRands = externalAmount > 0 ? externalAmount : total;
-        const snapRecord = await recordSnapScanOrder({
-          totalRands: payRands,
-          storeId,
-          storeName,
-          customerName: orderPayload.customerName,
-          customerPhone: cleanPhone,
-        });
-        const paymentRes = await createSnapScanPayment({
-          amountInRands: payRands,
-          orderNumber: snapRecord.orderNumber,
-        });
-        if (!paymentRes.success || !paymentRes.paymentUrl) {
-          setErrorMessage(paymentRes.error || 'SnapScan is not configured yet.');
+        if (payRands < 5) {
+          setErrorMessage(
+            `Pay@ Gateway requires a minimum external payment of R5.00. Remaining total is R${payRands.toFixed(2)}. Add another item or pay in full with Wristband Wallet.`
+          );
+          setIsSubmitting(false);
           return;
         }
-        snapOrderFinalizedRef.current = false;
-        openSnapScanLink(paymentRes.paymentUrl);
-        setSnapScanConfirmation({
-          orderDocId: snapRecord.id,
-          orderNumber: snapRecord.orderNumber,
-          totalRands: payRands,
-          pressedPayLabel: snapRecord.pressedPayLabel,
-          attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
-          snapUrl: paymentRes.paymentUrl,
-          orderPayload,
-        });
+        const orderNumber = `STORE-${Date.now().toString().slice(-8)}`;
+        const originBase =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https:\/\/.+/i.test(window.location.origin)
+            ? window.location.origin
+            : '';
+        const amountInCents = Math.round(payRands * 100);
+        const successUrl = originBase
+          ? `${originBase}/checkout/success?type=store_order&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+        const failureUrl = originBase
+          ? `${originBase}/checkout/failed?type=store_order&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+
+        try {
+          const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              amountInRands: payRands,
+              orderNumber,
+              description: `Store Order (${storeName})`,
+              customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+              customerName: orderPayload.customerName,
+              customerPhone: cleanPhone,
+              customerEmail: currentUser?.email || undefined,
+              successUrl,
+              failureUrl,
+              cancelUrl: failureUrl ? `${failureUrl}&cancelled=1` : undefined,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success || !data.paymentUrl) {
+            throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
+          }
+
+          const paymentKey = String(data.paymentKey || data.sessionId || '');
+          const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
+          const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
+
+          try {
+            localStorage.setItem(
+              'ub_pending_payat_order',
+              JSON.stringify({
+                orderType: 'store_order',
+                orderDocId: resolvedRef,
+                orderNumber: resolvedRef,
+                paymentKey,
+                sessionId: paymentKey,
+                accountNumber: data.accountNumber,
+                expiresAt: data.expiresAt,
+                totalRands: payRands,
+                mode: resolvedMode,
+                paymentUrl: data.paymentUrl,
+                orderPayload: {
+                  ...orderPayload,
+                  items,
+                },
+                timestamp: Date.now(),
+              })
+            );
+          } catch {}
+
+          if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
+            window.location.assign(data.paymentUrl);
+            return;
+          }
+
+          payAtFinalizedRef.current = false;
+          setPayAtResult({
+            orderDocId: resolvedRef,
+            orderNumber: resolvedRef,
+            totalRands: payRands,
+            paymentUrl: String(data.paymentUrl),
+            paymentKey,
+            sessionId: paymentKey,
+            accountNumber: data.accountNumber,
+            expiresAt: data.expiresAt,
+            mode: resolvedMode,
+            orderPayload,
+          });
+        } catch (payErr: any) {
+          setErrorMessage(payErr?.message || 'Could not initialize Pay@ Gateway checkout.');
+          setIsSubmitting(false);
+          return;
+        }
         return;
       }
 
@@ -526,69 +577,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     }
   };
 
-  if (snapScanConfirmation) {
-    return (
-      <SnapScanWebViewModal
-        isOpen={true}
-        orderDocId={snapScanConfirmation.orderDocId}
-        orderNumber={snapScanConfirmation.orderNumber}
-        totalRands={snapScanConfirmation.totalRands}
-        pressedPayLabel={snapScanConfirmation.pressedPayLabel}
-        attempts={snapScanConfirmation.attempts}
-        paymentUrl={snapScanConfirmation.snapUrl}
-        onAttemptAdded={(hhmm) => {
-          setSnapScanConfirmation((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  pressedPayLabel: `Pressed PAY at ${hhmm}`,
-                  attempts: [...prev.attempts, hhmm],
-                }
-              : prev
-          );
-        }}
-        onPaymentSuccess={async () => {
-          if (snapOrderFinalizedRef.current) return;
-          snapOrderFinalizedRef.current = true;
-          const p = snapScanConfirmation.orderPayload;
-          const res = await createMallOrder({
-            storeId: p.storeId,
-            storeName: p.storeName,
-            storeLocation: p.storeLocation,
-            storeOwnerId: p.storeOwnerId,
-            storeLat: p.storeLat,
-            storeLng: p.storeLng,
-            customerPhone: p.customerPhone,
-            customerName: p.customerName,
-            collectionDate: p.collectionDate,
-            paymentMethod: 'snapscan',
-            walletAmountToDeduct: p.walletDeduction,
-            checkoutType: p.checkoutType,
-            deliveryAddress: p.deliveryAddress,
-            deliveryPhone: p.deliveryPhone,
-            deliveryFee: p.deliveryFee,
-            deliveryLat: p.deliveryLat,
-            deliveryLng: p.deliveryLng,
-            gpsAccuracy: p.gpsAccuracy,
-          });
-          if (res.success && res.order) {
-            setSnapScanConfirmation(null);
-            onClose();
-            if (onOrderCreated) {
-              onOrderCreated(res.order);
-            }
-          } else {
-            snapOrderFinalizedRef.current = false;
-            setErrorMessage(res.error || 'Could not finalize order after SnapScan payment.');
-          }
-        }}
-        onClose={() => {
-          setSnapScanConfirmation(null);
-          onClose();
-        }}
-      />
-    );
-  }
+
 
   return (
     <div className="fixed inset-0 z-50 flex justify-end bg-black/80 backdrop-blur-sm animate-in fade-in duration-200">
@@ -1121,7 +1110,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 </p>
               </div>
 
-              {/* Payment Method Selector (SnapScan / Wristband Wallet) */}
+              {/* Payment Method Selector (Pay@ Gateway / Wristband Wallet) */}
               <div className="bg-gray-50 rounded-2xl p-3.5 border border-gray-200 space-y-2.5">
                 <label className="text-xs font-black text-gray-800 flex items-center justify-between">
                   <span>Checkout Payment Method</span>
@@ -1131,20 +1120,20 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setPaymentMethod('SnapScan')}
+                    onClick={() => setPaymentMethod('PayAt')}
                     className={`p-2.5 rounded-xl border text-left transition cursor-pointer flex items-center justify-between ${
-                      paymentMethod === 'SnapScan'
+                      paymentMethod === 'PayAt'
                         ? 'bg-[#0D47A1] text-white border-[#0D47A1] shadow-md'
                         : 'bg-white text-gray-800 border-gray-200 hover:bg-gray-100'
                     }`}
                   >
                     <div>
                       <div className="text-[11px] font-black flex items-center gap-1.5">
-                        <Sparkles className="w-3.5 h-3.5 text-cyan-400" />
-                        <span>SnapScan</span>
+                        <Sparkles className="w-3.5 h-3.5 text-yellow-400" />
+                        <span>Pay@ Gateway</span>
                       </div>
                       <span className="text-[9px] opacity-80 block mt-0.5">
-                        Instant QR &amp; App Payment
+                        Secure E-Pay Checkout
                       </span>
                     </div>
                   </button>
@@ -1307,9 +1296,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                   ? `Pay R${total.toFixed(2)} (R${walletDeduction.toFixed(2)} Wallet + R${externalAmount.toFixed(2)} via ${paymentMethod})`
                   : paymentMethod === 'Wallet'
                   ? `Pay R${total.toFixed(2)} with Wallet`
-                  : paymentMethod === 'SnapScan'
-                  ? `Pay with SnapScan • R${total.toFixed(2)}`
-                  : `Pay R${total.toFixed(2)} via ${paymentMethod}`}
+                  : `Pay with Pay@ Gateway • R${total.toFixed(2)}`}
               </span>
             </button>
           </div>
@@ -1333,6 +1320,67 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           setTimeout(() => setLocationStatusMsg(null), 4000);
         }}
       />
+
+      {payAtResult && (
+        <PayAtWebViewModal
+          isOpen={true}
+          orderType="store_order"
+          orderDocId={payAtResult.orderDocId}
+          orderNumber={payAtResult.orderNumber}
+          totalRands={payAtResult.totalRands}
+          paymentUrl={payAtResult.paymentUrl}
+          paymentKey={payAtResult.paymentKey}
+          sessionId={payAtResult.sessionId}
+          accountNumber={payAtResult.accountNumber}
+          expiresAt={payAtResult.expiresAt}
+          mode={payAtResult.mode}
+          eventTitle={storeName}
+          ticketTier={`${totalQuantity} item${totalQuantity === 1 ? '' : 's'}`}
+          attendeeName={payAtResult.orderPayload.customerName}
+          successHeading="Order Confirmed!"
+          successActionLabel="View Order Pass"
+          onPaymentSuccess={async () => {
+            if (payAtFinalizedRef.current) return;
+            payAtFinalizedRef.current = true;
+            const p = payAtResult.orderPayload;
+            const res = await createMallOrder({
+              storeId: p.storeId,
+              storeName: p.storeName,
+              storeLocation: p.storeLocation,
+              storeOwnerId: p.storeOwnerId,
+              storeLat: p.storeLat,
+              storeLng: p.storeLng,
+              customerPhone: p.customerPhone,
+              customerName: p.customerName,
+              collectionDate: p.collectionDate,
+              paymentMethod: 'payat',
+              walletAmountToDeduct: p.walletDeduction,
+              checkoutType: p.checkoutType,
+              deliveryAddress: p.deliveryAddress,
+              deliveryPhone: p.deliveryPhone,
+              deliveryFee: p.deliveryFee,
+              deliveryLat: p.deliveryLat,
+              deliveryLng: p.deliveryLng,
+              gpsAccuracy: p.gpsAccuracy,
+            });
+            try {
+              localStorage.removeItem('ub_pending_payat_order');
+            } catch {}
+            if (res.success && res.order) {
+              setPayAtResult(null);
+              onClose();
+              if (onOrderCreated) {
+                onOrderCreated(res.order);
+              }
+            } else {
+              payAtFinalizedRef.current = false;
+              setErrorMessage(res.error || 'Payment verified, but order creation failed.');
+              setPayAtResult(null);
+            }
+          }}
+          onClose={() => setPayAtResult(null)}
+        />
+      )}
     </div>
   );
 };

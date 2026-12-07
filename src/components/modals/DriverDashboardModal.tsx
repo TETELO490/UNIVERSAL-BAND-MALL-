@@ -25,11 +25,15 @@ import {
 interface DriverDashboardModalProps {
   isOpen: boolean;
   onClose: () => void;
+  embedded?: boolean;
+  onShopMall?: () => void;
 }
 
 export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
   isOpen,
   onClose,
+  embedded = false,
+  onShopMall,
 }) => {
   const {
     currentUser,
@@ -279,8 +283,29 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
   const liveMapEndpoints = liveMapOrder ? resolveOrderEndpoints(liveMapOrder) : null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200">
-      <div className="w-full max-w-md bg-white text-black rounded-3xl overflow-hidden shadow-2xl border border-gray-100 flex flex-col max-h-[92vh]">
+    <div
+      onClick={
+        embedded
+          ? undefined
+          : (e) => {
+              if (e.target === e.currentTarget) {
+                onClose();
+              }
+            }
+      }
+      className={
+        embedded
+          ? 'pt-2 pb-4 w-full'
+          : 'fixed inset-0 z-50 flex items-center justify-center bg-black/85 backdrop-blur-sm p-4 animate-in fade-in duration-200'
+      }
+    >
+      <div
+        className={
+          embedded
+            ? 'w-full bg-white text-black rounded-3xl overflow-hidden shadow-2xl border border-white/10 flex flex-col'
+            : 'w-full max-w-md bg-white text-black rounded-3xl overflow-hidden shadow-2xl border border-gray-100 flex flex-col max-h-[92vh]'
+        }
+      >
         {/* Header - Courier Limpopo Blue & Yellow */}
         <div className="bg-[#0D47A1] text-white p-4 flex items-center justify-between shrink-0 shadow-md">
           <div className="flex items-center gap-2.5">
@@ -306,17 +331,28 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
             <button
               type="button"
               onClick={() => setIsEditingProfile((prev) => !prev)}
-              className="text-[10px] bg-white/10 hover:bg-white/20 text-blue-100 font-bold px-2 py-1 rounded-lg transition"
+              className="text-[10px] bg-white/10 hover:bg-white/20 text-blue-100 font-bold px-2 py-1 rounded-lg transition cursor-pointer"
             >
               {isEditingProfile ? 'Done' : 'Vehicle'}
             </button>
-            <button
-              type="button"
-              onClick={onClose}
-              className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer"
-            >
-              <X className="w-4 h-4" />
-            </button>
+            {embedded ? (
+              <button
+                type="button"
+                onClick={onShopMall || onClose}
+                className="text-[10px] bg-[#FACC15] hover:bg-yellow-400 text-black font-black px-2.5 py-1 rounded-lg transition cursor-pointer flex items-center gap-1 shadow-sm"
+              >
+                <ShoppingBag className="w-3 h-3" />
+                <span>Shop</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onClose}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
         </div>
 
@@ -945,13 +981,24 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
         {/* Footer */}
         <div className="p-3 bg-gray-50 border-t border-gray-200 shrink-0 flex items-center justify-between text-xs text-gray-500">
           <span>Universal Band Delivery Fleet</span>
-          <button
-            type="button"
-            onClick={onClose}
-            className="text-gray-700 hover:text-black font-bold cursor-pointer"
-          >
-            Close
-          </button>
+          {embedded ? (
+            <button
+              type="button"
+              onClick={onShopMall || onClose}
+              className="text-[#0D47A1] hover:text-blue-900 font-black cursor-pointer flex items-center gap-1"
+            >
+              <span>Browse Mall &amp; Buy</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onClose}
+              className="text-gray-700 hover:text-black font-bold cursor-pointer"
+            >
+              Close
+            </button>
+          )}
         </div>
       </div>
 

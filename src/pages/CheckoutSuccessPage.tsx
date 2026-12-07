@@ -1,9 +1,12 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   doc,
   getDoc,
+  setDoc,
   updateDoc,
+  collection,
+  serverTimestamp,
   db,
   isFirestoreQuotaError,
   isFirestoreQuotaExceeded,
@@ -18,14 +21,23 @@ import {
   ArrowRight,
   Loader2,
   ShieldCheck,
+  Wallet,
+  ShoppingBag,
 } from 'lucide-react';
-import { Ticket } from '../types';
+import { Ticket, ReservationDoc } from '../types';
+import { resolveApiUrl } from '../utils/apiHelper';
+import { resolveCustomerQrId } from '../utils/customerQr';
+
+type CheckoutOrderType = 'ticket' | 'store_order' | 'food_preorder' | 'food_reservation' | 'wallet_topup';
 
 export const CheckoutSuccessPage: React.FC = () => {
   const {
     tickets,
     events,
+    currentUser,
     updateTicketPaymentStatus,
+    createMallOrder,
+    topUpWallet,
     setSelectedTicket,
     setActiveModal,
     navigateTo,
@@ -33,11 +45,15 @@ export const CheckoutSuccessPage: React.FC = () => {
 
   const [verifying, setVerifying] = useState(true);
   const [rechecking, setRechecking] = useState(false);
+  const [orderType, setOrderType] = useState<CheckoutOrderType>('ticket');
   const [resolvedTicket, setResolvedTicket] = useState<Ticket | null>(null);
+  const [resolvedMallOrder, setResolvedMallOrder] = useState<any | null>(null);
+  const [resolvedReservation, setResolvedReservation] = useState<any | null>(null);
   const [orderRef, setOrderRef] = useState('');
   const [pendingPaymentKey, setPendingPaymentKey] = useState('');
   const [pendingTicketId, setPendingTicketId] = useState('');
   const [pendingMode, setPendingMode] = useState<'sandbox' | 'live' | undefined>(undefined);
+  const [pendingPayload, setPendingPayload] = useState<any>(null);
   const [totalRands, setTotalRands] = useState<number>(0);
   const [eventTitle, setEventTitle] = useState('Event Ticket');
   const [ticketTier, setTicketTier] = useState('General');
@@ -45,29 +61,40 @@ export const CheckoutSuccessPage: React.FC = () => {
   const [paymentNetwork, setPaymentNetwork] = useState('');
   const [failedNotice, setFailedNotice] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const finalizedRef = useRef<boolean>(false);
 
-  const verifyAndFinalizeTicket = async (
+  const verifyAndFinalizeCheckout = async (
     opts: {
+      resolvedType: CheckoutOrderType;
       resolvedRef: string;
       resolvedTicketId: string;
       resolvedPaymentKey: string;
+      resolvedAmount: number;
       resolvedMode?: 'sandbox' | 'live';
       pendingOrder?: any;
     },
     isMounted: () => boolean = () => true
   ) => {
-    const { resolvedRef, resolvedTicketId, resolvedPaymentKey, resolvedMode, pendingOrder } = opts;
+    const {
+      resolvedType,
+      resolvedRef,
+      resolvedTicketId,
+      resolvedPaymentKey,
+      resolvedAmount,
+      resolvedMode,
+      pendingOrder,
+    } = opts;
 
     let verifyData: any = null;
     try {
-      const vRes = await fetch('/api/payat/verify-payment', {
+      const vRes = await fetch(resolveApiUrl('/api/payat/verify-payment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           paymentKey: resolvedPaymentKey || undefined,
           reference: resolvedRef,
           sessionId: resolvedPaymentKey || undefined,
-          ticketId: resolvedTicketId,
+          ticketId: resolvedType === 'ticket' ? resolvedTicketId : undefined,
           mode: resolvedMode,
         }),
       });
@@ -76,7 +103,6 @@ export const CheckoutSuccessPage: React.FC = () => {
       }
     } catch {}
 
-    // If E-Pay API explicitly reports the link finalized as CANCELLED/EXPIRED/FAILED, do not mark PAID
     if (verifyData?.failed) {
       const failMsg =
         verifyData?.lastFailedResult?.networkErrorMessage ||
@@ -90,11 +116,11 @@ export const CheckoutSuccessPage: React.FC = () => {
       return;
     }
 
-    const effectiveTicketId = resolvedTicketId || String(verifyData?.ticketId || '').trim();
+    const effectiveTicketId =
+      resolvedType === 'ticket' ? resolvedTicketId || String(verifyData?.ticketId || '').trim() : '';
 
-    // Also allow confirmation if webhook already wrote PAID/VERIFIED into the authoritative ticket row
     let alreadyConfirmedInDb = false;
-    if (!verifyData?.verified && effectiveTicketId && !isFirestoreQuotaExceeded()) {
+    if (!verifyData?.verified && resolvedType === 'ticket' && effectiveTicketId && !isFirestoreQuotaExceeded()) {
       try {
         const snap = await getDoc(doc(db, 'tickets', effectiveTicketId));
         if (snap.exists()) {
@@ -106,7 +132,6 @@ export const CheckoutSuccessPage: React.FC = () => {
       } catch {}
     }
 
-    // Strict fail-closed gate: never grant PAID status without confirmed server verification
     if (!verifyData?.verified && !alreadyConfirmedInDb) {
       if (isMounted()) {
         setPendingNotice(
@@ -129,7 +154,195 @@ export const CheckoutSuccessPage: React.FC = () => {
       verifiedTxId || resolvedPaymentKey || resolvedRef || effectiveTicketId
     }`;
 
-    // Mark ticket PAID in Supabase + local AppContext strictly after verified confirmation
+    if (finalizedRef.current) {
+      if (isMounted()) {
+        setPendingNotice(null);
+        setVerifying(false);
+      }
+      return;
+    }
+    finalizedRef.current = true;
+
+    // 1. WALLET TOP-UP
+    if (resolvedType === 'wallet_topup') {
+      const creditAmt = resolvedAmount > 0 ? resolvedAmount : Number(pendingOrder?.totalRands || 0);
+      if (creditAmt > 0) {
+        await topUpWallet(creditAmt, refNote);
+      }
+      if (isMounted()) {
+        setEventTitle('Wristband Wallet Top-Up');
+        setTicketTier(`R${creditAmt.toFixed(2)} Added`);
+        setPendingNotice(null);
+        setVerifying(false);
+      }
+      try {
+        localStorage.removeItem('ub_pending_payat_order');
+      } catch {}
+      return;
+    }
+
+    // 2. DAILY STORE ORDER
+    if (resolvedType === 'store_order') {
+      const p = pendingOrder?.orderPayload;
+      if (p) {
+        const orderRes = await createMallOrder({
+          storeId: p.storeId,
+          storeName: p.storeName,
+          storeLocation: p.storeLocation,
+          storeOwnerId: p.storeOwnerId,
+          storeLat: p.storeLat,
+          storeLng: p.storeLng,
+          customerPhone: p.customerPhone,
+          customerName: p.customerName,
+          collectionDate: p.collectionDate,
+          paymentMethod: 'payat',
+          walletAmountToDeduct: p.walletDeduction,
+          customItems: Array.isArray(p.items) ? p.items : undefined,
+          checkoutType: p.checkoutType || 'COLLECTION',
+          deliveryAddress: p.deliveryAddress,
+          deliveryPhone: p.deliveryPhone,
+          deliveryFee: p.deliveryFee,
+          deliveryLat: p.deliveryLat,
+          deliveryLng: p.deliveryLng,
+          gpsAccuracy: p.gpsAccuracy,
+        });
+        if (orderRes.success && orderRes.order) {
+          if (isMounted()) {
+            setResolvedMallOrder(orderRes.order);
+            setEventTitle(p.storeName || 'Mall Store Order');
+            setTicketTier(`Collection Code: ${orderRes.order.collectionCode || orderRes.order.orderNumber}`);
+            setAttendeeName(p.customerName || '');
+          }
+        }
+      }
+      if (isMounted()) {
+        setPendingNotice(null);
+        setVerifying(false);
+      }
+      try {
+        localStorage.removeItem('ub_pending_payat_order');
+      } catch {}
+      return;
+    }
+
+    // 3. EVENT FOOD PRE-ORDER
+    if (resolvedType === 'food_preorder') {
+      if (pendingOrder?.customItems && pendingOrder?.storeId) {
+        const orderRes = await createMallOrder({
+          storeId: pendingOrder.storeId,
+          storeName: pendingOrder.storeName || 'Event Vendor',
+          storeLocation: pendingOrder.storeLocation || 'Event Grounds',
+          customerPhone: pendingOrder.cleanPhone || currentUser?.phone || '',
+          customerName: pendingOrder.cleanName || currentUser?.name || 'Guest',
+          collectionDate: pendingOrder.eventDate || 'Event Day',
+          paymentMethod: 'payat',
+          walletAmountToDeduct: pendingOrder.walletDeduction || 0,
+          customItems: pendingOrder.customItems,
+          eventId: pendingOrder.eventId,
+          checkoutType: 'COLLECTION',
+        });
+
+        if (orderRes.success && orderRes.order) {
+          if (pendingOrder.ticketId) {
+            try {
+              await updateDoc(doc(db, 'tickets', pendingOrder.ticketId), {
+                hasFoodPreorder: true,
+                preorderSummary: pendingOrder.preorderedItemsSummary,
+                preorderOrderId: orderRes.order.id,
+                preorderTotal: pendingOrder.totalRands || resolvedAmount,
+              });
+            } catch {}
+          }
+
+          const wId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+          if (wId) {
+            for (const item of pendingOrder.customItems) {
+              try {
+                const resDoc: ReservationDoc = {
+                  walletId: wId,
+                  customerId: wId,
+                  customerName: pendingOrder.cleanName || 'Guest',
+                  customerPhone: pendingOrder.cleanPhone || '',
+                  customerQrId: resolveCustomerQrId(wId, currentUser?.customerQrId) || undefined,
+                  storeId: item.storeId,
+                  storeName: item.storeName,
+                  eventId: pendingOrder.eventId,
+                  eventName: pendingOrder.eventTitle,
+                  itemId: item.menuItemId,
+                  itemName: item.name,
+                  quantity: item.quantity,
+                  price: item.price,
+                  total: item.price * item.quantity,
+                  category: item.category,
+                  subCategory: item.subCategory,
+                  isAlcohol: item.isAlcohol,
+                  removedIngredients: item.removedIngredients,
+                  collectionCode: orderRes.order.collectionCode || orderRes.order.orderNumber,
+                  status: 'reserved_for_event',
+                  paidAt: serverTimestamp(),
+                  createdAt: new Date().toISOString(),
+                };
+                await setDoc(doc(collection(db, 'reservations')), resDoc);
+              } catch {}
+            }
+          }
+
+          if (isMounted()) {
+            setResolvedMallOrder(orderRes.order);
+            setEventTitle(pendingOrder.eventTitle || 'Event Food Pre-Order');
+            setTicketTier(pendingOrder.preorderedItemsSummary || 'Pre-Order Confirmed');
+            setAttendeeName(pendingOrder.cleanName || '');
+          }
+        }
+      }
+      if (isMounted()) {
+        setPendingNotice(null);
+        setVerifying(false);
+      }
+      try {
+        localStorage.removeItem('ub_pending_payat_order');
+      } catch {}
+      return;
+    }
+
+    // 4. FOOD ITEM RESERVATION
+    if (resolvedType === 'food_reservation') {
+      const rp = pendingOrder?.reservationPayload;
+      const tp = pendingOrder?.txPayload;
+      if (rp?.id) {
+        try {
+          await setDoc(doc(db, 'reservations', rp.id), {
+            ...rp,
+            paymentMethod: verifiedNetwork ? `Pay@ E-Pay (${verifiedNetwork})` : 'Pay@ Gateway',
+            paidAt: serverTimestamp(),
+          });
+          if (tp) {
+            const txRef = doc(collection(db, 'transactions'));
+            await setDoc(txRef, {
+              ...tp,
+              timestamp: serverTimestamp(),
+              createdAt: new Date().toISOString(),
+            });
+          }
+          if (isMounted()) {
+            setResolvedReservation(rp);
+            setEventTitle(rp.storeName || 'Food Reservation');
+            setTicketTier(`${rp.quantity}x ${rp.itemName}`);
+            setAttendeeName(rp.customerName || '');
+          }
+        } catch {}
+      }
+      if (isMounted()) {
+        setPendingNotice(null);
+        setVerifying(false);
+      }
+      try {
+        localStorage.removeItem('ub_pending_payat_order');
+      } catch {}
+      return;
+    }
+
+    // 5. EVENT TICKET (DEFAULT)
     if (effectiveTicketId) {
       if (!isFirestoreQuotaExceeded()) {
         try {
@@ -149,7 +362,6 @@ export const CheckoutSuccessPage: React.FC = () => {
       await updateTicketPaymentStatus(effectiveTicketId, 'PAID', refNote);
     }
 
-    // Resolve full ticket object to display
     let foundTicket =
       tickets.find(
         (t) =>
@@ -219,6 +431,7 @@ export const CheckoutSuccessPage: React.FC = () => {
           typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
         const paramRef = search?.get('ref') || search?.get('reference') || '';
         const paramTicketId = search?.get('ticketId') || '';
+        const paramType = search?.get('type') || '';
         const paramPaymentKey = search?.get('paymentKey') || search?.get('sessionId') || search?.get('id') || '';
         const paramAmountCents = Number(search?.get('amount') || 0);
 
@@ -228,8 +441,12 @@ export const CheckoutSuccessPage: React.FC = () => {
           if (raw) pendingOrder = JSON.parse(raw);
         } catch {}
 
+        const resolvedType = (paramType || pendingOrder?.orderType || 'ticket') as CheckoutOrderType;
         const resolvedRef = paramRef || pendingOrder?.orderNumber || '';
-        const resolvedTicketId = paramTicketId || pendingOrder?.ticketId || pendingOrder?.orderDocId || '';
+        const resolvedTicketId =
+          resolvedType === 'ticket'
+            ? paramTicketId || pendingOrder?.ticketId || pendingOrder?.orderDocId || ''
+            : '';
         const resolvedPaymentKey = paramPaymentKey || pendingOrder?.paymentKey || pendingOrder?.sessionId || '';
         const resolvedMode = pendingOrder?.mode;
         const resolvedAmount =
@@ -238,21 +455,28 @@ export const CheckoutSuccessPage: React.FC = () => {
             : Number(pendingOrder?.totalRands || 0);
 
         if (active) {
+          setOrderType(resolvedType);
           setOrderRef(resolvedRef || resolvedTicketId);
           setPendingPaymentKey(resolvedPaymentKey);
           setPendingTicketId(resolvedTicketId);
           setPendingMode(resolvedMode);
+          setPendingPayload(pendingOrder);
           setTotalRands(resolvedAmount);
           if (pendingOrder?.eventTitle) setEventTitle(pendingOrder.eventTitle);
+          else if (resolvedType === 'wallet_topup') setEventTitle('Wristband Wallet Top-Up');
+          else if (resolvedType === 'store_order') setEventTitle(pendingOrder?.orderPayload?.storeName || 'Mall Store Order');
+          else if (resolvedType === 'food_reservation') setEventTitle(pendingOrder?.reservationPayload?.storeName || 'Food Reservation');
           if (pendingOrder?.ticketTier) setTicketTier(pendingOrder.ticketTier);
           if (pendingOrder?.attendeeName) setAttendeeName(pendingOrder.attendeeName);
         }
 
-        await verifyAndFinalizeTicket(
+        await verifyAndFinalizeCheckout(
           {
+            resolvedType,
             resolvedRef,
             resolvedTicketId,
             resolvedPaymentKey,
+            resolvedAmount,
             resolvedMode,
             pendingOrder,
           },
@@ -272,18 +496,37 @@ export const CheckoutSuccessPage: React.FC = () => {
   const handleManualRecheck = async () => {
     setRechecking(true);
     try {
-      await verifyAndFinalizeTicket({
+      await verifyAndFinalizeCheckout({
+        resolvedType: orderType,
         resolvedRef: orderRef,
         resolvedTicketId: pendingTicketId,
         resolvedPaymentKey: pendingPaymentKey,
+        resolvedAmount: totalRands,
         resolvedMode: pendingMode,
+        pendingOrder: pendingPayload,
       });
     } finally {
       setRechecking(false);
     }
   };
 
-  const handleOpenTicketPass = () => {
+  const handlePrimaryAction = () => {
+    if (orderType === 'wallet_topup') {
+      navigateTo('/wallet');
+      return;
+    }
+    if (orderType === 'store_order') {
+      navigateTo('/orders');
+      return;
+    }
+    if (orderType === 'food_reservation') {
+      navigateTo('/reserved');
+      return;
+    }
+    if (orderType === 'food_preorder') {
+      navigateTo('/tickets');
+      return;
+    }
     if (resolvedTicket) {
       setSelectedTicket(resolvedTicket);
       setActiveModal('ticket-detail');
@@ -301,6 +544,13 @@ export const CheckoutSuccessPage: React.FC = () => {
     ? events.find((e) => e.id === resolvedTicket.eventId)
     : undefined;
 
+  const backFallbackRoute =
+    orderType === 'wallet_topup'
+      ? '/wallet'
+      : orderType === 'store_order' || orderType === 'food_reservation'
+      ? '/stores'
+      : '/events';
+
   if (failedNotice) {
     return (
       <div className="min-h-[80vh] flex items-center justify-center p-4 pb-28">
@@ -309,10 +559,10 @@ export const CheckoutSuccessPage: React.FC = () => {
           <p className="text-xs text-red-200 leading-relaxed">{failedNotice}</p>
           <button
             type="button"
-            onClick={() => navigateTo('/events')}
+            onClick={() => navigateTo(backFallbackRoute)}
             className="w-full min-h-[46px] bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-sm rounded-2xl transition cursor-pointer"
           >
-            Back to Events
+            Back
           </button>
         </div>
       </div>
@@ -343,16 +593,47 @@ export const CheckoutSuccessPage: React.FC = () => {
             )}
             <button
               type="button"
-              onClick={() => navigateTo('/events')}
+              onClick={() => navigateTo(backFallbackRoute)}
               className="w-full min-h-[42px] bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs rounded-2xl transition cursor-pointer"
             >
-              Back to Events
+              Return
             </button>
           </div>
         </div>
       </div>
     );
   }
+
+  const headingText = verifying
+    ? 'Confirming Payment...'
+    : orderType === 'wallet_topup'
+    ? 'Wallet Topped Up!'
+    : orderType === 'store_order'
+    ? 'Order Confirmed!'
+    : orderType === 'food_preorder'
+    ? 'Food Pre-Order Confirmed!'
+    : orderType === 'food_reservation'
+    ? 'Reservation Confirmed!'
+    : 'Your Ticket Is Ready!';
+
+  const subText = verifying
+    ? 'Finalizing your Pay@ E-Pay payment confirmation.'
+    : orderType === 'wallet_topup'
+    ? 'Your Wristband Wallet has been credited and is ready to spend.'
+    : orderType === 'store_order' || orderType === 'food_preorder' || orderType === 'food_reservation'
+    ? 'Thank you! Your paid order has been sent to the vendor.'
+    : 'Thank you for your purchase. Your ticket pass is active and ready for event entry.';
+
+  const primaryBtnLabel =
+    orderType === 'wallet_topup'
+      ? 'View My Wallet'
+      : orderType === 'store_order'
+      ? 'View My Orders'
+      : orderType === 'food_reservation'
+      ? 'View My Reservations'
+      : orderType === 'food_preorder'
+      ? 'View My Tickets'
+      : 'Show My Ticket Pass';
 
   return (
     <div className="min-h-[80vh] flex items-center justify-center p-4 pb-28">
@@ -372,16 +653,14 @@ export const CheckoutSuccessPage: React.FC = () => {
           </div>
 
           <h1 className="text-2xl font-black text-white tracking-tight">
-            {verifying ? 'Issuing Your Ticket...' : 'Your Ticket Is Ready!'}
+            {headingText}
           </h1>
           <p className="text-xs text-gray-300 leading-relaxed">
-            {verifying
-              ? 'Finalizing your Pay@ E-Pay payment confirmation.'
-              : 'Thank you for your purchase. Your ticket pass is active and ready for event entry.'}
+            {subText}
           </p>
         </div>
 
-        {/* Ticket Summary Card */}
+        {/* Receipt Summary Card */}
         <div className="bg-black/60 border border-white/10 rounded-2xl p-4 space-y-2.5 text-xs">
           <div className="flex items-center justify-between border-b border-white/10 pb-2">
             <span className="text-[10px] font-black uppercase tracking-wider text-[#FACC15]">
@@ -394,23 +673,27 @@ export const CheckoutSuccessPage: React.FC = () => {
 
           <div className="space-y-1.5">
             <div className="flex justify-between gap-2">
-              <span className="text-gray-400">Event</span>
+              <span className="text-gray-400">
+                {orderType === 'ticket' ? 'Event' : 'Item / Store'}
+              </span>
               <span className="text-white font-bold text-right truncate max-w-[180px]">
                 {eventTitle}
               </span>
             </div>
-            {(resolvedTicket?.ticketId || orderRef) && (
+            {(resolvedTicket?.ticketId || resolvedMallOrder?.orderNumber || resolvedReservation?.collectionCode || orderRef) && (
               <div className="flex justify-between gap-2">
-                <span className="text-gray-400">Ticket Reference</span>
+                <span className="text-gray-400">Reference</span>
                 <span className="text-[#FACC15] font-mono font-black">
-                  {resolvedTicket?.ticketId || orderRef}
+                  {resolvedTicket?.ticketId || resolvedMallOrder?.orderNumber || resolvedReservation?.collectionCode || orderRef}
                 </span>
               </div>
             )}
-            {ticketTier && (
+            {ticketTier && orderType !== 'wallet_topup' && (
               <div className="flex justify-between gap-2">
-                <span className="text-gray-400">Ticket Tier</span>
-                <span className="text-white font-bold">{ticketTier}</span>
+                <span className="text-gray-400">
+                  {orderType === 'ticket' ? 'Ticket Tier' : 'Summary'}
+                </span>
+                <span className="text-white font-bold text-right truncate max-w-[180px]">{ticketTier}</span>
               </div>
             )}
             {paymentNetwork && (
@@ -421,7 +704,7 @@ export const CheckoutSuccessPage: React.FC = () => {
             )}
             {attendeeName && (
               <div className="flex justify-between gap-2">
-                <span className="text-gray-400">Attendee</span>
+                <span className="text-gray-400">Customer</span>
                 <span className="text-white font-bold">{attendeeName}</span>
               </div>
             )}
@@ -454,19 +737,25 @@ export const CheckoutSuccessPage: React.FC = () => {
           <button
             type="button"
             disabled={verifying}
-            onClick={handleOpenTicketPass}
+            onClick={handlePrimaryAction}
             className="w-full min-h-[48px] bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-sm rounded-2xl flex items-center justify-center gap-2 transition cursor-pointer shadow-lg shadow-yellow-400/20 disabled:opacity-50"
           >
-            <TicketIcon className="w-4 h-4 stroke-[2.5]" />
-            <span>Show My Ticket Pass</span>
+            {orderType === 'wallet_topup' ? (
+              <Wallet className="w-4 h-4 stroke-[2.5]" />
+            ) : orderType === 'store_order' || orderType === 'food_preorder' || orderType === 'food_reservation' ? (
+              <ShoppingBag className="w-4 h-4 stroke-[2.5]" />
+            ) : (
+              <TicketIcon className="w-4 h-4 stroke-[2.5]" />
+            )}
+            <span>{primaryBtnLabel}</span>
           </button>
 
           <button
             type="button"
-            onClick={() => navigateTo('/tickets')}
+            onClick={() => navigateTo(backFallbackRoute)}
             className="w-full min-h-[44px] bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs rounded-2xl flex items-center justify-center gap-1.5 transition cursor-pointer"
           >
-            <span>Go to My Tickets</span>
+            <span>Done</span>
             <ArrowRight className="w-3.5 h-3.5 text-[#FACC15]" />
           </button>
         </div>

@@ -11,6 +11,8 @@ import { PaymentAlarmOverlay } from './components/PaymentAlarmOverlay';
 import { EmailVerificationScreen } from './components/EmailVerificationScreen';
 import { isAuthorizedAdminEmail } from './utils/cryptoHelper';
 import { hasUserConfiguredLock } from './utils/multiLockSecurity';
+import { doc, getDoc, db } from './supabase';
+import { setCachedBackendUrl } from './utils/apiHelper';
 
 // Statically import the default landing page for immediate instant rendering
 import { StoresPage } from './pages/StoresPage';
@@ -79,8 +81,6 @@ const AdminPayshapSettingsPage = lazyWithRetry(() => import('./pages/AdminPaysha
 const AdminLivePaymentsPage = lazyWithRetry(() => import('./pages/AdminLivePaymentsPage').then(m => ({ default: m.AdminLivePaymentsPage })));
 const AdminBuyTicketAlarmPage = lazyWithRetry(() => import('./pages/AdminBuyTicketAlarmPage').then(m => ({ default: m.AdminBuyTicketAlarmPage })));
 const PayshapTopUpPage = lazyWithRetry(() => import('./pages/PayshapTopUpPage').then(m => ({ default: m.PayshapTopUpPage })));
-const SnapScanOrdersPage = lazyWithRetry(() => import('./pages/SnapScanOrdersPage').then(m => ({ default: m.SnapScanOrdersPage })));
-const AdminSnapScanSettingsPage = lazyWithRetry(() => import('./pages/AdminSnapScanSettingsPage').then(m => ({ default: m.AdminSnapScanSettingsPage })));
 const AdminPayAtSettingsPage = lazyWithRetry(() => import('./pages/AdminPayAtSettingsPage').then(m => ({ default: m.AdminPayAtSettingsPage })));
 const AdminGiveTicketPage = lazyWithRetry(() => import('./pages/AdminGiveTicketPage').then(m => ({ default: m.AdminGiveTicketPage })));
 const CheckoutSuccessPage = lazyWithRetry(() => import('./pages/CheckoutSuccessPage').then(m => ({ default: m.CheckoutSuccessPage })));
@@ -145,6 +145,22 @@ const AppContent: React.FC = () => {
     unlockApp,
   } = useApp();
 
+  React.useEffect(() => {
+    let active = true;
+    getDoc(doc(db, 'app_settings', 'payat_public'))
+      .then((snap) => {
+        if (!active || !snap.exists()) return;
+        const bUrl = snap.data()?.backendUrl;
+        if (typeof bUrl === 'string' && bUrl.trim()) {
+          setCachedBackendUrl(bUrl.trim());
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   const isUserLoggedIn = Boolean(
     firebaseUser ||
     (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
@@ -160,6 +176,7 @@ const AppContent: React.FC = () => {
   const isPromoter =
     isUserLoggedIn &&
     (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
+  const isDriver = isUserLoggedIn && roleLower === 'driver';
   const isStaff = isAdmin || isPromoter;
 
   const hasRegistered = currentUser?.isRegistered || localStorage.getItem('ub_has_registered') === 'true';
@@ -227,9 +244,9 @@ const AppContent: React.FC = () => {
       return <RefundPolicyPage />;
     }
 
-    // 2. Register & Signup Pages (Temporarily bypassed -> direct to LoginPage)
+    // 2. Register & Signup Pages (ALWAYS accessible)
     if (currentRoute === '/register' || currentRoute === '/signup') {
-      return <LoginPage />;
+      return <RegisterPage />;
     }
 
     // 3. Login, Forgot Password & Reset Password Pages (ALWAYS accessible)
@@ -247,7 +264,31 @@ const AppContent: React.FC = () => {
     if (currentRoute.startsWith('/event/') || currentRoute.startsWith('/events/')) {
       return <EventDetailPage />;
     }
-    if (currentRoute === '/' || currentRoute === '/home' || currentRoute === '/events' || currentRoute === '/stores') {
+    // Driver Rule: Main page ('/' or '/home' or '/driver') shows Delivery Orders; '/stores' & '/events' let Driver shop for himself
+    if (currentRoute === '/driver' || currentRoute === '/driver-dashboard') {
+      return (
+        <DriverDashboardModal
+          isOpen={true}
+          embedded={true}
+          onClose={() => navigateTo('/stores')}
+          onShopMall={() => navigateTo('/stores')}
+        />
+      );
+    }
+    if (currentRoute === '/' || currentRoute === '/home') {
+      if (isDriver) {
+        return (
+          <DriverDashboardModal
+            isOpen={true}
+            embedded={true}
+            onClose={() => navigateTo('/stores')}
+            onShopMall={() => navigateTo('/stores')}
+          />
+        );
+      }
+      return <StoresPage />;
+    }
+    if (currentRoute === '/events' || currentRoute === '/stores') {
       return <StoresPage />;
     }
     if (currentRoute.startsWith('/store/') || currentRoute.startsWith('/stores/')) {
@@ -312,17 +353,7 @@ const AppContent: React.FC = () => {
       currentRoute === '/change-icon' ||
       currentRoute === '/api-settings' ||
       currentRoute === '/payat-settings' ||
-      currentRoute === '/admin/payat-settings' ||
-      currentRoute === '/admin-settings';
-
-    const canAccessAdminSnapScan = Boolean(isAdmin);
-
-    if (
-      (currentRoute === '/admin/snapscan-settings' || currentRoute === '/admin-settings') &&
-      canAccessAdminSnapScan
-    ) {
-      return <AdminSnapScanSettingsPage />;
-    }
+      currentRoute === '/admin/payat-settings';
 
     if (isAdminSettingsDeepLink && !isAdmin) {
       return (
@@ -382,18 +413,7 @@ const AppContent: React.FC = () => {
         </div>
       );
     }
-    if (
-      currentRoute === '/admin/snapscan-settings' ||
-      currentRoute === '/admin-settings'
-    ) {
-      return isAdmin ? (
-        <AdminSnapScanSettingsPage />
-      ) : (
-        <div className="p-8 text-center text-red-500 font-bold max-w-md mx-auto my-12 bg-red-500/10 border border-red-500/30 rounded-2xl">
-          Admin only
-        </div>
-      );
-    }
+
     if (
       currentRoute === '/admin/payat-settings' ||
       currentRoute === '/payat-settings'
@@ -501,9 +521,7 @@ const AppContent: React.FC = () => {
     if (currentRoute === '/food-drinks' || currentRoute === '/orders' || currentRoute === '/cart') {
       return <FoodDrinksPage />;
     }
-    if (currentRoute === '/snapscan-orders') {
-      return <SnapScanOrdersPage />;
-    }
+
     if (currentRoute === '/verify-id') {
       return <VerifyIdPage />;
     }
@@ -579,16 +597,11 @@ const AppContent: React.FC = () => {
           />
         )}
 
-        {/* Driver Dashboard Hub Modal */}
-        {(activeModal === 'driver-dashboard' || currentRoute === '/driver' || currentRoute === '/driver-dashboard' || currentUser?.role === 'Driver') && (
+        {/* Driver Dashboard Hub Modal (popup when opened from delivery cards or non-driver menu) */}
+        {activeModal === 'driver-dashboard' && (
           <DriverDashboardModal
             isOpen={true}
-            onClose={() => {
-              setActiveModal(null);
-              if (currentRoute === '/driver' || currentRoute === '/driver-dashboard' || currentUser?.role === 'Driver') {
-                navigateTo('/');
-              }
-            }}
+            onClose={() => setActiveModal(null)}
           />
         )}
         {/* Customer Support Chat Modal */}

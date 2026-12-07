@@ -46,7 +46,7 @@ const optimizeImageSafely = (file: File, maxDim = 512, quality = 0.85): Promise<
         const fallbackUrl = URL.createObjectURL(file);
         resolve(fallbackUrl);
       } catch {
-        resolve('/universal-band-logo.svg');
+        resolve('/universal-band-logo.jpg');
       }
     }, 2500);
 
@@ -308,7 +308,7 @@ export const AdminLogoSettingsPage: React.FC = () => {
   const handleResetToDefault = async () => {
     setIsUploading(true);
     setStatusMessage(null);
-    const defaultLogo = '/universal-band-logo.svg';
+    const defaultLogo = '/universal-band-logo.jpg';
 
     const safetyTimer = setTimeout(() => {
       setIsUploading(false);
@@ -426,14 +426,14 @@ export const AdminLogoSettingsPage: React.FC = () => {
             }}
           >
             <img
-              src={previewUrl || '/universal-band-logo.svg'}
+              src={previewUrl && !previewUrl.includes('.svg') ? previewUrl : '/universal-band-logo.jpg'}
               alt="Brand Logo Preview"
               className="w-full h-full object-contain rounded-full group-hover:opacity-90 transition-opacity"
               referrerPolicy="no-referrer"
               onError={(e) => {
                 const target = e.currentTarget;
-                if (!target.src.includes('universal-band-logo.svg')) {
-                  target.src = '/universal-band-logo.svg';
+                if (!target.src.includes('universal-band-logo.jpg')) {
+                  target.src = '/universal-band-logo.jpg';
                 }
               }}
             />

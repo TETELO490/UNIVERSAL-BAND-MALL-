@@ -30,7 +30,6 @@ import {
   doc,
   setDoc,
 } from '../supabase';
-import { sendFirebaseVerificationLink } from '../utils/emailVerificationService';
 
 export type UserRoleChoice = 'Customer' | 'Event Organiser' | 'Seller' | 'Driver' | 'Shop Worker';
 
@@ -199,7 +198,7 @@ export const RegisterPage: React.FC = () => {
             const sCode = signInErr?.code || '';
             if (sCode === 'auth/invalid-credential' || sCode === 'auth/wrong-password') {
               throw new Error(
-                `An account for ${cleanEmail} already exists in Firebase. Tap "Log In" at the top right with your existing password, use "Continue with Google", or reset your password.`
+                `An account for ${cleanEmail} already exists. Tap "Log In" at the top right with your existing password, use "Continue with Google", or reset your password.`
               );
             }
             throw signInErr;
@@ -210,17 +209,15 @@ export const RegisterPage: React.FC = () => {
       }
 
       if (!user) {
-        throw new Error('Could not establish Firebase session. Please try again.');
+        throw new Error('Could not create your session. Please try again.');
       }
 
       try {
         await updateProfile(user, { displayName: cleanName });
       } catch (e) {}
 
-      // Automatically send Firebase email verification link for email/password signups
-      if (!user.emailVerified) {
-        await sendFirebaseVerificationLink(user);
-      }
+      // Note: supabase.auth.signUp() already dispatches the verification email automatically when enabled;
+      // do not immediately resend to avoid burning Supabase's hourly email quota.
 
       const uid = user.uid;
       const targetStoreObj = stores.find((s) => s.id === assignedStoreId);
@@ -328,7 +325,12 @@ export const RegisterPage: React.FC = () => {
     } catch (err: any) {
       console.error('Registration failed:', err);
       const code = err?.code || '';
-      if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
+      const msgLower = String(err?.message || '').toLowerCase();
+      if (code === 'auth/too-many-requests' || msgLower.includes('rate limit') || msgLower.includes('too many')) {
+        setError(
+          'Email rate limit exceeded: Supabase’s built-in emailer allows only ~2–3 signup emails per hour. Please wait a little while or ask the admin to turn off "Confirm email" / add custom SMTP in Supabase Authentication settings.'
+        );
+      } else if (code === 'auth/invalid-credential' || code === 'auth/wrong-password') {
         setError(`An account for ${cleanEmail} already exists with different credentials. Tap "Log In" above or reset your password.`);
       } else if (code === 'auth/email-already-in-use') {
         setError(`An account for ${cleanEmail} already exists. Please tap "Log In" above.`);

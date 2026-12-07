@@ -91,14 +91,14 @@ export const DiscoverPage: React.FC = () => {
 
         <div className="aspect-[16/9] w-full overflow-hidden relative bg-black flex items-center justify-center p-4">
           <img
-            src={customLogoUrl || '/universal-band-logo.svg'}
+            src={customLogoUrl && !customLogoUrl.includes('.svg') ? customLogoUrl : '/universal-band-logo.jpg'}
             alt="Universal Band Brand Emblem"
             className="w-full h-full object-contain group-hover:scale-105 transition-transform duration-500"
             referrerPolicy="no-referrer"
             onError={(e) => {
               const target = e.currentTarget;
-              if (!target.src.includes('universal-band-logo.svg')) {
-                target.src = '/universal-band-logo.svg';
+              if (!target.src.includes('universal-band-logo.jpg')) {
+                target.src = '/universal-band-logo.jpg';
               }
             }}
           />

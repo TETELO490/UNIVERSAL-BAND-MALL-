@@ -13,16 +13,32 @@ const __dirname = path.dirname(__filename);
 
 async function startServer() {
   const app = express();
-  const PORT = 3000;
+  const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
 
-  // Security headers compatible with embedded preview iframes (never set X-Frame-Options)
-  app.use((_req, res, next) => {
+  // CORS & Security headers compatible with embedded preview iframes and Capacitor native Android
+  app.use((req, res, next) => {
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    if (req.method === 'OPTIONS') {
+      res.sendStatus(204);
+      return;
+    }
     next();
+  });
+
+  app.get('/api/health', (_req, res) => {
+    res.json({
+      ok: true,
+      service: 'universal-band-api',
+      port: PORT,
+      timestamp: new Date().toISOString(),
+    });
   });
 
   app.use(
@@ -92,112 +108,6 @@ async function startServer() {
     }
   };
 
-  // Creates a fresh dynamic SnapScan checkout URL for any order amount using the saved SnapCode
-  app.post('/api/snapscan/create-payment', async (req, res) => {
-    try {
-      const { amountInRands, orderNumber, snapCode } = req.body || {};
-
-      const resolvedSnapCode = String(snapCode || process.env.SNAPSCAN_MERCHANT_ID || '').trim();
-      if (!resolvedSnapCode) {
-        res.status(400).json({
-          success: false,
-          error: 'Online Merchant ID / SnapCode is missing. Please save it in Admin Settings.',
-        });
-        return;
-      }
-
-      const safeRands = Number(amountInRands);
-      if (!Number.isFinite(safeRands) || safeRands <= 0) {
-        res.status(400).json({
-          success: false,
-          error: 'Invalid order amount.',
-        });
-        return;
-      }
-
-      const amountInCents = Math.round(safeRands * 100);
-      const safeRef =
-        String(orderNumber || `ORDER-${Date.now()}`)
-          .trim()
-          .replace(/[^a-zA-Z0-9_-]/g, '-')
-          .replace(/-+/g, '-')
-          .replace(/^-|-$/g, '') || `ORDER-${Date.now()}`;
-
-      // SnapScan official dynamic web checkout URL structure
-      const paymentUrl = `https://pos.snapscan.io/qr/${encodeURIComponent(
-        resolvedSnapCode
-      )}?id=${encodeURIComponent(safeRef)}&amount=${amountInCents}&strict=true`;
-
-      res.json({
-        success: true,
-        paymentUrl,
-        paymentId: safeRef,
-        amountInCents,
-      });
-    } catch (err: any) {
-      res.status(500).json({
-        success: false,
-        error: err?.message || 'Failed to create SnapScan payment link.',
-      });
-    }
-  });
-
-  // Verifies payment status against SnapScan's official Merchant REST API (GET /merchant/api/v1/payments)
-  app.post('/api/snapscan/verify-payment', async (req, res) => {
-    try {
-      const caller = await verifyCallerSession(req);
-      if (!caller) {
-        res.status(401).json({ success: false, paid: false, error: 'Authentication required.' });
-        return;
-      }
-
-      const { merchantReference } = req.body || {};
-      const resolvedApiKey = String(process.env.SNAPSCAN_API_KEY || '').trim();
-      if (!resolvedApiKey || !merchantReference) {
-        res.status(resolvedApiKey ? 400 : 503).json({
-          success: false,
-          paid: false,
-          error: resolvedApiKey ? 'Missing reference.' : 'SnapScan server API key not configured.',
-        });
-        return;
-      }
-
-      const basicAuth = Buffer.from(`${resolvedApiKey}:`).toString('base64');
-      const url = `https://pos.snapscan.io/merchant/api/v1/payments?merchantReference=${encodeURIComponent(
-        String(merchantReference)
-      )}`;
-
-      const apiRes = await fetch(url, {
-        method: 'GET',
-        headers: {
-          Authorization: `Basic ${basicAuth}`,
-          Accept: 'application/json',
-        },
-      });
-
-      if (!apiRes.ok) {
-        res.status(apiRes.status).json({
-          success: false,
-          paid: false,
-          error: `SnapScan API returned HTTP ${apiRes.status}`,
-        });
-        return;
-      }
-
-      const payments = await apiRes.json();
-      const paid =
-        Array.isArray(payments) &&
-        payments.some((p: any) => String(p?.status || '').toLowerCase() === 'completed');
-
-      res.json({ success: true, paid });
-    } catch (err: any) {
-      res.status(500).json({
-        success: false,
-        paid: false,
-        error: err?.message || 'Failed to verify SnapScan payment.',
-      });
-    }
-  });
 
   // ============================================================================
   // PAY@ E-PAY API (OpenAPI 3.1.0) INTEGRATION
@@ -351,10 +261,19 @@ async function startServer() {
     };
   })();
 
-  let cachedSupabasePayAtMode: { mode?: 'sandbox' | 'live'; fetchedAt: number } = { fetchedAt: 0 };
-  const fetchPayAtModeFromSupabase = async (): Promise<'sandbox' | 'live' | undefined> => {
-    if (Date.now() - cachedSupabasePayAtMode.fetchedAt < 15_000 && cachedSupabasePayAtMode.mode) {
-      return cachedSupabasePayAtMode.mode;
+  type PublicPayAtSettings = {
+    mode?: 'sandbox' | 'live';
+    merchantId?: string;
+    terminalId?: string;
+    apiUrl?: string;
+    tokenUrl?: string;
+    scope?: string;
+    webhookUrl?: string;
+  };
+  let cachedSupabasePayAtSettings: { settings?: PublicPayAtSettings; fetchedAt: number } = { fetchedAt: 0 };
+  const fetchPayAtSettingsFromSupabase = async (): Promise<PublicPayAtSettings | undefined> => {
+    if (Date.now() - cachedSupabasePayAtSettings.fetchedAt < 15_000 && cachedSupabasePayAtSettings.settings) {
+      return cachedSupabasePayAtSettings.settings;
     }
     if (!SUPABASE_URL || !SUPABASE_ANON_KEY) return undefined;
     try {
@@ -368,21 +287,45 @@ async function startServer() {
           signal: AbortSignal.timeout(2000),
         }
       );
-      if (!resp.ok) return cachedSupabasePayAtMode.mode;
+      if (!resp.ok) return cachedSupabasePayAtSettings.settings;
       const rows: any = await resp.json().catch(() => null);
       const rawData = Array.isArray(rows) ? rows[0]?.data : null;
       const parsedData = typeof rawData === 'string' ? JSON.parse(rawData) : rawData;
-      const m = parsedData?.mode === 'sandbox' || parsedData?.mode === 'live' ? parsedData.mode : undefined;
-      if (m) {
-        cachedSupabasePayAtMode = { mode: m, fetchedAt: Date.now() };
+      if (parsedData && typeof parsedData === 'object') {
+        const settings: PublicPayAtSettings = {
+          mode: parsedData?.mode === 'sandbox' || parsedData?.mode === 'live' ? parsedData.mode : undefined,
+          merchantId: typeof parsedData?.merchantId === 'string' ? parsedData.merchantId.trim() : undefined,
+          terminalId: typeof parsedData?.terminalId === 'string' ? parsedData.terminalId.trim() : undefined,
+          apiUrl: typeof parsedData?.apiUrl === 'string' ? parsedData.apiUrl.trim() : undefined,
+          tokenUrl: typeof parsedData?.tokenUrl === 'string' ? parsedData.tokenUrl.trim() : undefined,
+          scope: typeof parsedData?.scope === 'string' ? parsedData.scope.trim() : undefined,
+          webhookUrl: typeof parsedData?.webhookUrl === 'string' ? parsedData.webhookUrl.trim() : undefined,
+        };
+        cachedSupabasePayAtSettings = { settings, fetchedAt: Date.now() };
+        return settings;
       }
-      return m;
+      return cachedSupabasePayAtSettings.settings;
     } catch {
-      return cachedSupabasePayAtMode.mode;
+      return cachedSupabasePayAtSettings.settings;
     }
   };
 
-  const resolveEpayEnvironment = (requestedMode?: string) => {
+  const isAllowedPayAtHostname = (hostname: string): boolean =>
+    /(^|\.)(payat-labs\.io|staging-payat-labs\.io|payat\.co\.za|payat\.io)$/i.test(hostname);
+
+  const sanitizePayAtHttpsUrl = (rawUrl?: string): string | undefined => {
+    const clean = String(rawUrl || '').trim();
+    if (!clean || isPayAtGoUrl(clean) || !/^https:\/\/.+/i.test(clean)) return undefined;
+    try {
+      const parsed = new URL(clean);
+      if (parsed.protocol === 'https:' && isAllowedPayAtHostname(parsed.hostname)) {
+        return clean.replace(/\/+$/, '');
+      }
+    } catch {}
+    return undefined;
+  };
+
+  const resolveEpayEnvironment = (requestedMode?: string, publicSettings?: PublicPayAtSettings) => {
     const envFlag = String(process.env.PAYAT_ENV || '').trim().toLowerCase();
     const isStaging =
       requestedMode === 'sandbox' ||
@@ -391,30 +334,40 @@ async function startServer() {
 
     const specSandbox = isStaging ? getSpecSandboxConfig() : null;
     let baseUrl = isStaging ? (specSandbox?.baseUrl || EPAY_STAGING_BASE) : EPAY_PROD_BASE;
-    const rawOverride = String(process.env.PAYAT_API_URL || '').trim();
-    if (rawOverride && !isPayAtGoUrl(rawOverride) && /^https:\/\/.+/i.test(rawOverride)) {
-      try {
-        const parsed = new URL(rawOverride);
-        // Only allow official Pay@ E-Pay hosts configured via server env
-        if (parsed.hostname.endsWith('payat-labs.io')) {
-          baseUrl = parsed.origin;
-        }
-      } catch {}
+
+    const envBaseOverride = sanitizePayAtHttpsUrl(process.env.PAYAT_API_URL);
+    const savedBaseOverride = !isStaging ? sanitizePayAtHttpsUrl(publicSettings?.apiUrl) : undefined;
+    if (envBaseOverride && (!isStaging || envBaseOverride.includes('staging'))) {
+      baseUrl = new URL(envBaseOverride).origin;
+    } else if (savedBaseOverride) {
+      baseUrl = new URL(savedBaseOverride).origin;
     }
 
+    const envTokenOverride = sanitizePayAtHttpsUrl(process.env.PAYAT_TOKEN_URL);
+    const savedTokenOverride = !isStaging ? sanitizePayAtHttpsUrl(publicSettings?.tokenUrl) : undefined;
+    const tokenUrl =
+      (envTokenOverride && (!isStaging || envTokenOverride.includes('staging')) ? envTokenOverride : undefined) ||
+      savedTokenOverride ||
+      `${baseUrl}/oauth/v1/token`;
+
+    const envScopeOverride = String(process.env.PAYAT_SCOPE || '').trim();
     const scope =
-      String(process.env.PAYAT_SCOPE || '').trim() ||
+      (!isStaging ? envScopeOverride || String(publicSettings?.scope || '').trim() : '') ||
       (isStaging || baseUrl.includes('staging') ? (specSandbox?.scope || EPAY_STAGING_SCOPE) : EPAY_PROD_SCOPE);
 
-    return { isStaging: isStaging || baseUrl.includes('staging'), baseUrl, scope };
+    return {
+      isStaging: isStaging || baseUrl.includes('staging'),
+      baseUrl,
+      tokenUrl,
+      scope,
+      publicSettings,
+    };
   };
 
   const resolveEpayEnvironmentAsync = async (requestedMode?: string) => {
-    let effectiveMode = requestedMode;
-    if (!effectiveMode) {
-      effectiveMode = await fetchPayAtModeFromSupabase();
-    }
-    return resolveEpayEnvironment(effectiveMode);
+    const publicSettings = await fetchPayAtSettingsFromSupabase();
+    const effectiveMode = requestedMode || publicSettings?.mode;
+    return resolveEpayEnvironment(effectiveMode, publicSettings);
   };
 
   const normalizePayAtMerchantId = (raw?: string | null): string => {
@@ -440,15 +393,18 @@ async function startServer() {
       return { clientId: envSandboxId, clientSecret: envSandboxSecret };
     }
 
-    const rawSecret = String(process.env.PAYAT_CLIENT_SECRET || process.env.PAYAT_SECRET_KEY || '').trim();
+    const explicitClientSecret = String(process.env.PAYAT_CLIENT_SECRET || '').trim();
+    const rawFallbackKey = String(process.env.PAYAT_SECRET_KEY || '').trim();
     let clientId = String(process.env.PAYAT_CLIENT_ID || '').trim();
-    let clientSecret = rawSecret;
+    let clientSecret = explicitClientSecret || rawFallbackKey;
 
-    // Support combined "clientId:clientSecret" in PAYAT_SECRET_KEY if PAYAT_CLIENT_ID is not set separately
-    if (!clientId && rawSecret.includes(':')) {
-      const colonIdx = rawSecret.indexOf(':');
-      clientId = rawSecret.slice(0, colonIdx).trim();
-      clientSecret = rawSecret.slice(colonIdx + 1).trim();
+    // Support combined "clientId:clientSecret" in PAYAT_SECRET_KEY
+    if (!explicitClientSecret && rawFallbackKey.includes(':')) {
+      const colonIdx = rawFallbackKey.indexOf(':');
+      if (!clientId) {
+        clientId = rawFallbackKey.slice(0, colonIdx).trim();
+      }
+      clientSecret = rawFallbackKey.slice(colonIdx + 1).trim();
     }
 
     if (!clientId) {
@@ -459,11 +415,17 @@ async function startServer() {
   };
 
   const getEpayAccessToken = async (
-    envConfig: { isStaging: boolean; baseUrl: string; scope: string },
+    envConfig: {
+      isStaging: boolean;
+      baseUrl: string;
+      tokenUrl: string;
+      scope: string;
+      publicSettings?: PublicPayAtSettings;
+    },
     merchantIdFallback?: string,
     forceRefresh = false
   ): Promise<string> => {
-    const cacheKey = `${envConfig.baseUrl}|${envConfig.scope}`;
+    const cacheKey = `${envConfig.baseUrl}|${envConfig.tokenUrl}|${envConfig.scope}`;
     const cached = epayTokenCache.get(cacheKey);
     // Refresh 5–10 minutes before expiration per OpenAPI Best Practices (7 min margin)
     const REFRESH_BUFFER_MS = 7 * 60 * 1000;
@@ -471,19 +433,22 @@ async function startServer() {
       return cached.accessToken;
     }
 
-    const { clientId, clientSecret } = resolveOAuthCredentials(envConfig.isStaging, merchantIdFallback);
+    const { clientId, clientSecret } = resolveOAuthCredentials(
+      envConfig.isStaging,
+      merchantIdFallback || envConfig.publicSettings?.merchantId
+    );
     if (!clientId || !clientSecret) {
       throw Object.assign(
         new Error(
           envConfig.isStaging
             ? 'Pay@ E-Pay staging OAuth credentials (PAYAT_SANDBOX_CLIENT_ID / PAYAT_SANDBOX_CLIENT_SECRET or PAYAT_CLIENT_ID / PAYAT_SECRET_KEY) are not configured in .env.'
-            : 'Pay@ E-Pay OAuth credentials (PAYAT_CLIENT_ID / PAYAT_SECRET_KEY) are not configured in .env.'
+            : 'Pay@ E-Pay OAuth credentials (PAYAT_CLIENT_ID / PAYAT_CLIENT_SECRET) are not configured in server Secrets.'
         ),
         { statusCode: 400, code: 'MISSING_OAUTH_CREDENTIALS' }
       );
     }
 
-    const tokenUrl = new URL(`${envConfig.baseUrl}/oauth/v1/token`);
+    const tokenUrl = new URL(envConfig.tokenUrl || `${envConfig.baseUrl}/oauth/v1/token`);
     tokenUrl.searchParams.set('grant_type', 'client_credentials');
     tokenUrl.searchParams.set('scope', envConfig.scope);
 
@@ -555,7 +520,13 @@ async function startServer() {
 
   // Helper that executes an E-Pay API request with OAuth Bearer token and automatic 401 refresh-and-retry once
   const epayFetch = async (
-    envConfig: { isStaging: boolean; baseUrl: string; scope: string },
+    envConfig: {
+      isStaging: boolean;
+      baseUrl: string;
+      tokenUrl: string;
+      scope: string;
+      publicSettings?: PublicPayAtSettings;
+    },
     endpointPath: string,
     init: RequestInit,
     merchantIdFallback?: string
@@ -612,13 +583,17 @@ async function startServer() {
 
   const resolveHttpsOrigin = (req: express.Request): string => {
     const envUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    const isLocalOrigin = (val: string) =>
+      /(^|\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/i.test(val);
     const reqOrigin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
-    if (reqOrigin && /^https:\/\//i.test(reqOrigin)) return reqOrigin;
+    if (reqOrigin && /^https:\/\//i.test(reqOrigin) && !isLocalOrigin(reqOrigin)) {
+      return reqOrigin;
+    }
     const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
-    if (fwdHost && fwdProto === 'https') return `https://${fwdHost}`;
-    if (envUrl && /^https:\/\//i.test(envUrl)) return envUrl;
-    if (fwdHost) return `https://${fwdHost}`;
+    if (fwdHost && fwdProto === 'https' && !isLocalOrigin(fwdHost)) return `https://${fwdHost}`;
+    if (envUrl && /^https:\/\//i.test(envUrl) && !isLocalOrigin(envUrl)) return envUrl;
+    if (fwdHost && !isLocalOrigin(fwdHost)) return `https://${fwdHost}`;
     return 'https://universalbandmallt.co.za';
   };
 
@@ -650,7 +625,10 @@ async function startServer() {
 
       const modeParam = typeof req.query.mode === 'string' ? req.query.mode : undefined;
       const envConfig = await resolveEpayEnvironmentAsync(modeParam);
-      const { clientId, clientSecret } = resolveOAuthCredentials(envConfig.isStaging);
+      const { clientId, clientSecret } = resolveOAuthCredentials(
+        envConfig.isStaging,
+        envConfig.publicSettings?.merchantId
+      );
       const outboundIps = await getServerOutboundIps();
 
       let oauthOk = false;
@@ -658,7 +636,7 @@ async function startServer() {
       let oauthError: string | null = null;
 
       try {
-        await getEpayAccessToken(envConfig, undefined, false);
+        await getEpayAccessToken(envConfig, envConfig.publicSettings?.merchantId, false);
         oauthOk = true;
       } catch (err: any) {
         oauthOk = false;
@@ -666,15 +644,26 @@ async function startServer() {
         oauthError = err?.message || 'OAuth token exchange failed';
       }
 
+      const resolvedMerchantId = normalizePayAtMerchantId(
+        process.env.PAYAT_MERCHANT_ID || envConfig.publicSettings?.merchantId
+      );
+      const resolvedWebhookUrl =
+        envConfig.publicSettings?.webhookUrl ||
+        'https://oezdxdrzlthjjsxpcrrc.supabase.co/functions/v1/super-responder';
+
       res.json({
         success: true,
         environment: envConfig.isStaging ? 'staging' : 'production',
         baseUrl: envConfig.baseUrl,
+        tokenUrl: envConfig.tokenUrl,
+        scope: envConfig.scope,
+        webhookUrl: resolvedWebhookUrl,
+        encoding: 'hex',
         outboundIps,
         envStatus: {
-          hasMerchantId: Boolean(normalizePayAtMerchantId(process.env.PAYAT_MERCHANT_ID)),
-          merchantId: normalizePayAtMerchantId(process.env.PAYAT_MERCHANT_ID),
-          terminalId: process.env.PAYAT_TERMINAL_ID || 'TERM-001',
+          hasMerchantId: Boolean(resolvedMerchantId),
+          merchantId: resolvedMerchantId,
+          terminalId: process.env.PAYAT_TERMINAL_ID || envConfig.publicSettings?.terminalId || 'TERM-001',
           hasClientId: Boolean(
             envConfig.isStaging
               ? process.env.PAYAT_SANDBOX_CLIENT_ID || clientId
@@ -683,6 +672,7 @@ async function startServer() {
           effectiveClientId: clientId || null,
           hasSecret: Boolean(clientSecret),
           hasWebhookSecret: Boolean(process.env.PAYAT_WEBHOOK_SECRET),
+          hasFixieProxy: Boolean(getFixieProxyUrl()),
         },
         oauthOk,
         oauthErrorCode,
@@ -782,14 +772,17 @@ async function startServer() {
         return;
       }
 
+      const envConfig = await resolveEpayEnvironmentAsync(bodyMode);
       const envMerchantRaw = String(process.env.PAYAT_MERCHANT_ID || '').trim();
-      const bodyMerchantRaw = String(bodyMerchantId || '').trim();
+      const bodyMerchantRaw = String(bodyMerchantId || envConfig.publicSettings?.merchantId || '').trim();
       const merchantId = normalizePayAtMerchantId(
         envMerchantRaw && envMerchantRaw !== '11700_951424'
           ? envMerchantRaw
           : bodyMerchantRaw || envMerchantRaw
       );
-      const rawTerminal = String(process.env.PAYAT_TERMINAL_ID || bodyTerminalId || 'TERM-001').trim();
+      const rawTerminal = String(
+        process.env.PAYAT_TERMINAL_ID || bodyTerminalId || envConfig.publicSettings?.terminalId || 'TERM-001'
+      ).trim();
       const terminalId =
         !rawTerminal ||
         rawTerminal === merchantId ||
@@ -797,7 +790,6 @@ async function startServer() {
         rawTerminal === '951424'
           ? 'TERM-001'
           : rawTerminal;
-      const envConfig = await resolveEpayEnvironmentAsync(bodyMode);
 
       const amountInCents = Math.round(safeRands * 100);
       const merchantReference = normalizeMerchantReference(bodyMerchantRef || orderNumber, ticketId);
@@ -1707,10 +1699,17 @@ async function startServer() {
     app.use(vite.middlewares);
   } else {
     const distPath = path.join(__dirname, 'dist');
-    app.use(express.static(distPath));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distPath, 'index.html'));
-    });
+    const indexHtmlPath = path.join(distPath, 'index.html');
+    if (fs.existsSync(indexHtmlPath)) {
+      app.use(express.static(distPath));
+      app.get('*', (_req, res) => {
+        res.sendFile(indexHtmlPath);
+      });
+    } else {
+      app.get('/', (_req, res) => {
+        res.json({ ok: true, service: 'universal-band-api' });
+      });
+    }
   }
 
   app.listen(PORT, '0.0.0.0', () => {

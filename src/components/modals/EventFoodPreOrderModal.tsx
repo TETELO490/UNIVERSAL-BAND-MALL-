@@ -28,16 +28,13 @@ import {
   CreditCard,
 } from 'lucide-react';
 import { calculatePlatformFee } from '../../utils/mallFees';
-import { MealCustomizerModal } from './MealCustomizerModal';
-import { SnapScanWebViewModal } from './SnapScanWebViewModal';
-import {
-  createSnapScanPayment,
-  openSnapScanLink,
-  recordSnapScanOrder,
-} from '../../utils/snapscanHelper';
+
 import { resolveCustomerQrId } from '../../utils/customerQr';
 import { isTicketPaid, isTicketWaitingPayment } from '../../utils/ticketStatus';
 import { doesUserPersonallyOwnTicket } from '../../utils/legacyCleanup';
+import { MealCustomizerModal } from './MealCustomizerModal';
+import { PayAtWebViewModal } from './PayAtWebViewModal';
+import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
 
 interface EventFoodPreOrderModalProps {
   event: EventItem | null;
@@ -69,7 +66,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
 
   // Cart for event pre-orders: { [itemId]: { item: MenuItemDoc, qty: number, removedIngredients?: string[] } }
   const [eventCart, setEventCart] = useState<Record<string, { item: MenuItemDoc; qty: number; removedIngredients?: string[] }>>({});
-  const [paymentMethod, setPaymentMethod] = useState<'SnapScan' | 'Wallet'>('SnapScan');
+  const [paymentMethod, setPaymentMethod] = useState<'PayAt' | 'Wallet'>('PayAt');
   const [customerPhone, setCustomerPhone] = useState<string>(currentUser?.phone || '');
   const [customerName, setCustomerName] = useState<string>(currentUser?.fullName || currentUser?.name || '');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
@@ -77,20 +74,23 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
   const [successOrder, setSuccessOrder] = useState<any | null>(null);
   const [useWalletBalance, setUseWalletBalance] = useState<boolean>(true);
   const [selectedCustomizingEventItem, setSelectedCustomizingEventItem] = useState<MenuItemDoc | null>(null);
-  const [snapScanConfirmation, setSnapScanConfirmation] = useState<{
+  const [payAtResult, setPayAtResult] = useState<{
     orderDocId: string;
     orderNumber: string;
     totalRands: number;
-    pressedPayLabel: string;
-    attempts: string[];
-    snapUrl: string;
+    paymentUrl: string;
+    paymentKey?: string;
+    sessionId?: string;
+    accountNumber?: string;
+    expiresAt?: string;
+    mode?: 'sandbox' | 'live';
     customItems: CartItem[];
     cleanPhone: string;
     cleanName: string;
     walletDeduction: number;
     preorderedItemsSummary: string;
   } | null>(null);
-  const snapOrderFinalizedRef = useRef<boolean>(false);
+  const payAtOrderFinalizedRef = useRef<boolean>(false);
 
   const userAge = getUserAge(currentUser);
 
@@ -228,7 +228,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     customItems: CartItem[];
     cleanPhone: string;
     cleanName: string;
-    method: 'wallet' | 'snapscan';
+    method: 'wallet' | 'payat';
     walletAmountToDeduct: number;
     preorderedItemsSummary: string;
   }) => {
@@ -343,7 +343,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     }
 
     if (paymentMethod === 'Wallet' && currentWalletBalance < totalAmount) {
-      setErrorMessage(`Insufficient wallet balance. Total is R${totalAmount.toFixed(2)}, but your wallet has R${currentWalletBalance.toFixed(2)}. Select SnapScan to pay with Wallet + SnapScan.`);
+      setErrorMessage(`Insufficient wallet balance. Total is R${totalAmount.toFixed(2)}, but your wallet has R${currentWalletBalance.toFixed(2)}. Select Pay@ Gateway to pay with Wallet + Pay@ Gateway.`);
       return;
     }
 
@@ -369,38 +369,114 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
       const cleanName = customerName.trim() || currentUser?.name || 'Guest';
       const preorderedItemsSummary = cartEntries.map((e) => `${e.qty}x ${e.item.name}`).join(', ');
 
-      if (paymentMethod === 'SnapScan') {
+      if (paymentMethod === 'PayAt') {
         const payRands = externalAmount > 0 ? externalAmount : totalAmount;
-        const snapRecord = await recordSnapScanOrder({
-          totalRands: payRands,
-          storeId: resolvedMenuStoreId || event.storeId || '',
-          storeName,
-          customerName: cleanName,
-          customerPhone: cleanPhone,
-        });
-        const paymentRes = await createSnapScanPayment({
-          amountInRands: payRands,
-          orderNumber: snapRecord.orderNumber,
-        });
-        if (!paymentRes.success || !paymentRes.paymentUrl) {
-          setErrorMessage(paymentRes.error || 'SnapScan is not configured yet.');
+        if (payRands < 5) {
+          setErrorMessage(
+            `Pay@ Gateway requires a minimum external payment of R5.00. Remaining total is R${payRands.toFixed(2)}.`
+          );
+          setIsSubmitting(false);
           return;
         }
-        snapOrderFinalizedRef.current = false;
-        openSnapScanLink(paymentRes.paymentUrl);
-        setSnapScanConfirmation({
-          orderDocId: snapRecord.id,
-          orderNumber: snapRecord.orderNumber,
-          totalRands: payRands,
-          pressedPayLabel: snapRecord.pressedPayLabel,
-          attempts: snapRecord.attempts || [snapRecord.pressedPayTime],
-          snapUrl: paymentRes.paymentUrl,
-          customItems,
-          cleanPhone,
-          cleanName,
-          walletDeduction,
-          preorderedItemsSummary,
-        });
+        const orderNumber = `FOOD-${Date.now().toString().slice(-8)}`;
+        const originBase =
+          typeof window !== 'undefined' &&
+          window.location?.origin &&
+          /^https:\/\/.+/i.test(window.location.origin)
+            ? window.location.origin
+            : '';
+        const amountInCents = Math.round(payRands * 100);
+        const successUrl = originBase
+          ? `${originBase}/checkout/success?type=food_preorder&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+        const failureUrl = originBase
+          ? `${originBase}/checkout/failed?type=food_preorder&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
+          : undefined;
+
+        try {
+          const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              amountInRands: payRands,
+              orderNumber,
+              description: `Event Food Pre-Order (${storeName})`,
+              customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+              customerName: cleanName,
+              customerPhone: cleanPhone,
+              customerEmail: currentUser?.email || undefined,
+              successUrl,
+              failureUrl,
+              cancelUrl: failureUrl ? `${failureUrl}&cancelled=1` : undefined,
+            }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok || !data.success || !data.paymentUrl) {
+            throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
+          }
+
+          const paymentKey = String(data.paymentKey || data.sessionId || '');
+          const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
+          const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
+
+          try {
+            localStorage.setItem(
+              'ub_pending_payat_order',
+              JSON.stringify({
+                orderType: 'food_preorder',
+                orderDocId: resolvedRef,
+                orderNumber: resolvedRef,
+                paymentKey,
+                sessionId: paymentKey,
+                accountNumber: data.accountNumber,
+                expiresAt: data.expiresAt,
+                totalRands: payRands,
+                mode: resolvedMode,
+                paymentUrl: data.paymentUrl,
+                eventId: event.id,
+                eventTitle: event.title,
+                eventDate: event.date,
+                storeId: resolvedMenuStoreId || event.storeId || '',
+                storeName,
+                storeLocation: event.location || 'Event Grounds',
+                ticketId: userTicket?.id || '',
+                customItems,
+                cleanPhone,
+                cleanName,
+                walletDeduction,
+                preorderedItemsSummary,
+                timestamp: Date.now(),
+              })
+            );
+          } catch {}
+
+          if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
+            window.location.assign(data.paymentUrl);
+            return;
+          }
+
+          payAtOrderFinalizedRef.current = false;
+          setPayAtResult({
+            orderDocId: resolvedRef,
+            orderNumber: resolvedRef,
+            totalRands: payRands,
+            paymentUrl: String(data.paymentUrl),
+            paymentKey,
+            sessionId: paymentKey,
+            accountNumber: data.accountNumber,
+            expiresAt: data.expiresAt,
+            mode: resolvedMode,
+            customItems,
+            cleanPhone,
+            cleanName,
+            walletDeduction,
+            preorderedItemsSummary,
+          });
+        } catch (payErr: any) {
+          setErrorMessage(payErr?.message || 'Could not initialize Pay@ Gateway checkout.');
+          setIsSubmitting(false);
+          return;
+        }
         return;
       }
 
@@ -797,7 +873,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                       Select Payment Method:
                     </label>
                     <div className="grid grid-cols-2 gap-1.5">
-                      {(['SnapScan', 'Wallet'] as const).map((m) => (
+                      {(['PayAt', 'Wallet'] as const).map((m) => (
                         <button
                           key={m}
                           type="button"
@@ -808,7 +884,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                               : 'bg-white/5 text-gray-300 border-white/10'
                           }`}
                         >
-                          <div>{m === 'SnapScan' ? 'Pay with SnapScan' : 'Wallet'}</div>
+                          <div>{m === 'PayAt' ? 'Pay with Pay@ Gateway' : 'Wallet'}</div>
                           {m === 'Wallet' && (
                             <div className="text-[9px] font-normal opacity-80">
                               R{currentWalletBalance.toFixed(2)} available
@@ -931,46 +1007,45 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
         />
       )}
 
-      {snapScanConfirmation && (
-        <SnapScanWebViewModal
+      {payAtResult && (
+        <PayAtWebViewModal
           isOpen={true}
-          orderDocId={snapScanConfirmation.orderDocId}
-          orderNumber={snapScanConfirmation.orderNumber}
-          totalRands={snapScanConfirmation.totalRands}
-          pressedPayLabel={snapScanConfirmation.pressedPayLabel}
-          attempts={snapScanConfirmation.attempts}
-          paymentUrl={snapScanConfirmation.snapUrl}
-          onAttemptAdded={(hhmm) => {
-            setSnapScanConfirmation((prev) =>
-              prev
-                ? {
-                    ...prev,
-                    pressedPayLabel: `Pressed PAY at ${hhmm}`,
-                    attempts: [...prev.attempts, hhmm],
-                  }
-                : prev
-            );
-          }}
+          orderType="food_preorder"
+          orderDocId={payAtResult.orderDocId}
+          orderNumber={payAtResult.orderNumber}
+          totalRands={payAtResult.totalRands}
+          paymentUrl={payAtResult.paymentUrl}
+          paymentKey={payAtResult.paymentKey}
+          sessionId={payAtResult.sessionId}
+          accountNumber={payAtResult.accountNumber}
+          expiresAt={payAtResult.expiresAt}
+          mode={payAtResult.mode}
+          eventTitle={event.title}
+          ticketTier={payAtResult.preorderedItemsSummary}
+          attendeeName={payAtResult.cleanName}
+          successHeading="Pre-Order Confirmed!"
+          successActionLabel="View Pre-Order Receipt"
           onPaymentSuccess={async () => {
-            if (snapOrderFinalizedRef.current) return;
-            snapOrderFinalizedRef.current = true;
+            if (payAtOrderFinalizedRef.current) return;
+            payAtOrderFinalizedRef.current = true;
             const ok = await finalizePreOrderAfterPayment({
-              customItems: snapScanConfirmation.customItems,
-              cleanPhone: snapScanConfirmation.cleanPhone,
-              cleanName: snapScanConfirmation.cleanName,
-              method: 'snapscan',
-              walletAmountToDeduct: snapScanConfirmation.walletDeduction,
-              preorderedItemsSummary: snapScanConfirmation.preorderedItemsSummary,
+              customItems: payAtResult.customItems,
+              cleanPhone: payAtResult.cleanPhone,
+              cleanName: payAtResult.cleanName,
+              method: 'payat',
+              walletAmountToDeduct: payAtResult.walletDeduction,
+              preorderedItemsSummary: payAtResult.preorderedItemsSummary,
             });
+            try {
+              localStorage.removeItem('ub_pending_payat_order');
+            } catch {}
             if (ok) {
-              setSnapScanConfirmation(null);
+              setPayAtResult(null);
             } else {
-              snapOrderFinalizedRef.current = false;
+              payAtOrderFinalizedRef.current = false;
             }
           }}
-          onClose={() => {
-            setSnapScanConfirmation(null);
-          }}
+          onClose={() => setPayAtResult(null)}
         />
       )}
     </div>

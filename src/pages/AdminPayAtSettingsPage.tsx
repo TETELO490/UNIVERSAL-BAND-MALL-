@@ -15,6 +15,12 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
+import {
+  resolveApiUrl,
+  setCachedBackendUrl,
+  getActiveBackendOrigin,
+  isValidPublicBackendUrl,
+} from '../utils/apiHelper';
 
 const isPayAtGoUrl = (url: string): boolean => {
   const clean = url.trim().toLowerCase();
@@ -24,6 +30,10 @@ const isPayAtGoUrl = (url: string): boolean => {
 interface DiagnosticsPayload {
   environment: 'staging' | 'production';
   baseUrl: string;
+  tokenUrl?: string;
+  scope?: string;
+  webhookUrl?: string;
+  encoding?: string;
   outboundIps?: { ipv4?: string; ipv6?: string };
   envStatus?: {
     hasMerchantId: boolean;
@@ -33,11 +43,15 @@ interface DiagnosticsPayload {
     effectiveClientId: string | null;
     hasSecret: boolean;
     hasWebhookSecret: boolean;
+    hasFixieProxy?: boolean;
   };
   oauthOk: boolean;
   oauthErrorCode: string | null;
   oauthError: string | null;
 }
+
+const DEFAULT_SUPABASE_WEBHOOK_URL =
+  'https://oezdxdrzlthjjsxpcrrc.supabase.co/functions/v1/super-responder';
 
 export const AdminPayAtSettingsPage: React.FC = () => {
   const { navigateTo } = useApp();
@@ -45,10 +59,15 @@ export const AdminPayAtSettingsPage: React.FC = () => {
   const [merchantId, setMerchantId] = useState('951424');
   const [terminalId, setTerminalId] = useState('TERM-001');
   const [apiUrl, setApiUrl] = useState('');
+  const [tokenUrl, setTokenUrl] = useState('');
+  const [scope, setScope] = useState('');
+  const [webhookUrlInput, setWebhookUrlInput] = useState(DEFAULT_SUPABASE_WEBHOOK_URL);
+  const [backendUrl, setBackendUrl] = useState('');
   const [mode, setMode] = useState<'sandbox' | 'live'>('live');
 
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [testingBackend, setTestingBackend] = useState(false);
   const [testingNetworks, setTestingNetworks] = useState(false);
   const [testingCheckout, setTestingCheckout] = useState(false);
   const [testCheckoutLink, setTestCheckoutLink] = useState<string | null>(null);
@@ -72,7 +91,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
   const loadDiagnostics = async (targetMode: 'sandbox' | 'live') => {
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/payat/diagnostics?mode=${targetMode}`, { headers });
+      const res = await fetch(resolveApiUrl(`/api/payat/diagnostics?mode=${targetMode}`), { headers });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         setDiagnostics(data);
@@ -103,6 +122,16 @@ export const AdminPayAtSettingsPage: React.FC = () => {
           setTerminalId(loadedTerm);
           const loadedApiUrl = String(data?.apiUrl || '').trim();
           setApiUrl(isPayAtGoUrl(loadedApiUrl) ? '' : loadedApiUrl);
+          const loadedTokenUrl = String(data?.tokenUrl || '').trim();
+          setTokenUrl(isPayAtGoUrl(loadedTokenUrl) ? '' : loadedTokenUrl);
+          setScope(String(data?.scope || '').trim());
+          const loadedWebhookUrl = String(data?.webhookUrl || '').trim();
+          setWebhookUrlInput(loadedWebhookUrl || DEFAULT_SUPABASE_WEBHOOK_URL);
+          const loadedBackendUrl = String(data?.backendUrl || '').trim();
+          setBackendUrl(loadedBackendUrl);
+          if (loadedBackendUrl) {
+            setCachedBackendUrl(loadedBackendUrl);
+          }
           resolvedMode = data?.mode === 'sandbox' ? 'sandbox' : 'live';
           setMode(resolvedMode);
         }
@@ -141,10 +170,32 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setSuccessMsg(null);
     setErrorMsg(null);
 
-    const trimmedApiUrl = apiUrl.trim();
+    const trimmedApiUrl = apiUrl.trim().replace(/\/+$/, '');
     if (trimmedApiUrl && isPayAtGoUrl(trimmedApiUrl)) {
       setSaving(false);
       setErrorMsg('Pay@Go URLs (payat.io/qr) are not supported. Leave blank to use Pay@ E-Pay official servers.');
+      return;
+    }
+
+    const trimmedTokenUrl = tokenUrl.trim().replace(/\/+$/, '');
+    if (trimmedTokenUrl && (!/^https:\/\/.+/i.test(trimmedTokenUrl) || isPayAtGoUrl(trimmedTokenUrl))) {
+      setSaving(false);
+      setErrorMsg('Token url must start with https:// (or leave blank to use <Base url>/oauth/v1/token).');
+      return;
+    }
+
+    const trimmedScope = scope.trim();
+    const trimmedWebhookUrl = (webhookUrlInput.trim() || DEFAULT_SUPABASE_WEBHOOK_URL).replace(/\/+$/, '');
+    if (trimmedWebhookUrl && !/^https:\/\/.+/i.test(trimmedWebhookUrl)) {
+      setSaving(false);
+      setErrorMsg('Webhook url must start with https://.');
+      return;
+    }
+
+    const trimmedBackendUrl = backendUrl.trim().replace(/\/+$/, '');
+    if (trimmedBackendUrl && !isValidPublicBackendUrl(trimmedBackendUrl)) {
+      setSaving(false);
+      setErrorMsg('Public Backend Server URL must start with https:// and cannot be localhost.');
       return;
     }
 
@@ -163,6 +214,11 @@ export const AdminPayAtSettingsPage: React.FC = () => {
           merchantId: cleanMerchantId,
           terminalId: cleanTerminalId,
           apiUrl: trimmedApiUrl,
+          tokenUrl: trimmedTokenUrl,
+          scope: trimmedScope,
+          webhookUrl: trimmedWebhookUrl,
+          encoding: 'hex',
+          backendUrl: trimmedBackendUrl,
           checkoutUrl: '',
           mode,
           updatedAt: new Date().toISOString(),
@@ -170,13 +226,51 @@ export const AdminPayAtSettingsPage: React.FC = () => {
         { merge: true }
       );
 
+      setApiUrl(trimmedApiUrl);
+      setTokenUrl(trimmedTokenUrl);
+      setScope(trimmedScope);
+      setWebhookUrlInput(trimmedWebhookUrl);
+      setBackendUrl(trimmedBackendUrl);
+      setCachedBackendUrl(trimmedBackendUrl);
       setTerminalId(cleanTerminalId);
-      setSuccessMsg('Pay@ E-Pay Gateway settings saved successfully!');
+      setSuccessMsg('Pay@ Gateway settings saved successfully!');
+      await loadDiagnostics(mode);
       setTimeout(() => setSuccessMsg(null), 3000);
     } catch (err: any) {
       setErrorMsg(err?.message || 'Failed to save Pay@ Gateway settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleTestBackendHealth = async () => {
+    setTestingBackend(true);
+    setErrorMsg(null);
+    setSuccessMsg(null);
+    try {
+      const candidate = backendUrl.trim().replace(/\/+$/, '') || getActiveBackendOrigin();
+      const res = await fetch(`${candidate}/api/health`, { method: 'GET' });
+      const text = await res.text().catch(() => '');
+      let json: any = null;
+      try {
+        json = text ? JSON.parse(text) : null;
+      } catch {}
+      if (!res.ok || !json?.ok) {
+        if (text.trim().startsWith('<!')) {
+          setErrorMsg(
+            `Backend URL (${candidate}) returned HTML/login redirect instead of JSON API. Deploy server.ts publicly (e.g. Render or Cloud Run) and paste that URL here.`
+          );
+        } else {
+          setErrorMsg(`Backend check returned HTTP ${res.status} from ${candidate}`);
+        }
+        return;
+      }
+      setCachedBackendUrl(candidate);
+      setSuccessMsg(`Public APK Backend reachable! (${candidate})`);
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'Could not reach the Backend URL.');
+    } finally {
+      setTestingBackend(false);
     }
   };
 
@@ -187,7 +281,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     try {
       await loadDiagnostics(mode);
       const headers = await getAuthHeaders();
-      const res = await fetch(`/api/payat/networks?mode=${mode}`, { headers });
+      const res = await fetch(resolveApiUrl(`/api/payat/networks?mode=${mode}`), { headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
         setNetworks(null);
@@ -212,7 +306,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setSuccessMsg(null);
     setTestCheckoutLink(null);
     try {
-      const res = await fetch('/api/payat/create-checkout', {
+      const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -244,10 +338,16 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     apiUrl.trim() ||
     (mode === 'sandbox' ? 'https://e-api.staging-payat-labs.io' : 'https://e-api.payat-labs.io');
 
-  const webhookUrl =
-    typeof window !== 'undefined' && /^https?:\/\//i.test(window.location.origin)
-      ? `${window.location.origin}/api/payat-webhook`
-      : '/api/payat-webhook';
+  const activeTokenUrlDisplay =
+    tokenUrl.trim() || `${activeEndpointDisplay.replace(/\/+$/, '')}/oauth/v1/token`;
+
+  const activeScopeDisplay =
+    scope.trim() ||
+    (mode === 'sandbox'
+      ? 'fd7e009f-52a7-48d2-832a-19d5a8992fc1'
+      : '60443fdb-2321-4eca-bd14-674887ca2f38');
+
+  const webhookUrl = webhookUrlInput.trim() || DEFAULT_SUPABASE_WEBHOOK_URL;
 
   const ipDisplay = [diagnostics?.outboundIps?.ipv4, diagnostics?.outboundIps?.ipv6]
     .filter(Boolean)
@@ -381,7 +481,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                 </div>
 
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-gray-400">Webhook URL:</span>
+                  <span className="text-gray-400">Webhook:</span>
                   <div className="flex items-center gap-1.5 min-w-0">
                     <code className="text-emerald-300 font-mono truncate max-w-[180px]">
                       {webhookUrl}
@@ -397,6 +497,13 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                   </div>
                 </div>
 
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-gray-400">Encoding:</span>
+                  <code className="text-emerald-300 font-mono font-bold">
+                    {diagnostics.encoding || 'hex'} (HMAC-SHA256)
+                  </code>
+                </div>
+
                 {diagnostics.envStatus && (
                   <div className="pt-1.5 border-t border-white/10 flex flex-wrap gap-1.5 text-[10px]">
                     <span
@@ -406,7 +513,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                           : 'bg-red-500/20 text-red-300'
                       }`}
                     >
-                      MERCHANT_ID: {diagnostics.envStatus.hasMerchantId ? diagnostics.envStatus.merchantId : 'Missing'}
+                      Merchant ID: {diagnostics.envStatus.hasMerchantId ? diagnostics.envStatus.merchantId : 'Missing'}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded font-mono ${
@@ -415,7 +522,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                           : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
-                      CLIENT_ID: {diagnostics.envStatus.hasClientId ? 'Set' : `Fallback (${diagnostics.envStatus.effectiveClientId || 'none'})`}
+                      Client ID: {diagnostics.envStatus.hasClientId ? 'Set' : 'Missing'}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded font-mono ${
@@ -424,7 +531,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                           : 'bg-red-500/20 text-red-300'
                       }`}
                     >
-                      SECRET: {diagnostics.envStatus.hasSecret ? 'Set' : 'Missing'}
+                      Client secret: {diagnostics.envStatus.hasSecret ? 'Set' : 'Missing'}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded font-mono ${
@@ -433,30 +540,92 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                           : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
-                      WEBHOOK_SECRET: {diagnostics.envStatus.hasWebhookSecret ? 'Set' : 'Unset'}
+                      HMAC signing secret: {diagnostics.envStatus.hasWebhookSecret ? 'Set' : 'Missing'}
                     </span>
+                    {mode === 'live' && (
+                      <span
+                        className={`px-2 py-0.5 rounded font-mono ${
+                          diagnostics.envStatus.hasFixieProxy
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : 'bg-amber-500/20 text-amber-300'
+                        }`}
+                      >
+                        Fixie Static IP: {diagnostics.envStatus.hasFixieProxy ? 'Set' : 'Missing'}
+                      </span>
+                    )}
                   </div>
                 )}
               </div>
             </div>
           )}
 
-          {/* Merchant & Gateway Endpoint Inputs */}
+          {/* Pay@ Gateway Terms Inputs */}
           <div className="bg-[#161616] border border-white/10 rounded-2xl p-4 space-y-4">
             <div className="flex items-center gap-2 text-xs font-black text-[#FACC15] uppercase tracking-wider">
               <KeyRound className="w-4 h-4" />
-              <span>Pay@ E-Pay Terminal &amp; API Settings</span>
+              <span>Pay@ Gateway Details</span>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-300 mb-1">
+                Base url
+              </label>
+              <div className="relative">
+                <input
+                  type="url"
+                  placeholder={mode === 'sandbox' ? 'https://e-api.staging-payat-labs.io' : 'https://e-api.payat-labs.io'}
+                  value={apiUrl}
+                  onChange={(e) => setApiUrl(e.target.value)}
+                  className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl pl-3 pr-10 py-2.5 text-xs text-white outline-none font-mono"
+                />
+                <LinkIcon className="absolute right-3 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+              </div>
+              <p className="text-[10px] text-gray-400 mt-1">
+                Active: <code className="text-[#FACC15]">{activeEndpointDisplay}</code>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-300 mb-1">
+                Token url
+              </label>
+              <input
+                type="url"
+                placeholder={`${activeEndpointDisplay.replace(/\/+$/, '')}/oauth/v1/token`}
+                value={tokenUrl}
+                onChange={(e) => setTokenUrl(e.target.value)}
+                className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-white outline-none font-mono"
+              />
+              <p className="text-[10px] text-gray-400 mt-1">
+                Active: <code className="text-[#FACC15] break-all">{activeTokenUrlDisplay}</code>
+              </p>
+            </div>
+
+            <div>
+              <label className="block text-xs font-bold text-gray-300 mb-1">
+                Scope
+              </label>
+              <input
+                type="text"
+                placeholder={activeScopeDisplay}
+                value={scope}
+                onChange={(e) => setScope(e.target.value)}
+                className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-white outline-none font-mono"
+              />
+              <p className="text-[10px] text-gray-400 mt-1">
+                Active: <code className="text-[#FACC15] break-all">{activeScopeDisplay}</code>
+              </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               <div>
                 <label className="block text-xs font-bold text-gray-300 mb-1">
-                  Pay@ Merchant ID
+                  Merchant ID
                 </label>
                 <input
                   type="text"
                   required
-                  placeholder="e.g. 951424"
+                  placeholder="951424"
                   value={merchantId}
                   onChange={(e) => setMerchantId(e.target.value)}
                   className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-white outline-none font-mono"
@@ -465,11 +634,10 @@ export const AdminPayAtSettingsPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold text-gray-300 mb-1">
-                  Pay@ Terminal ID
+                  Terminal ID (Optional)
                 </label>
                 <input
                   type="text"
-                  required
                   placeholder="TERM-001"
                   value={terminalId}
                   onChange={(e) => setTerminalId(e.target.value)}
@@ -479,31 +647,109 @@ export const AdminPayAtSettingsPage: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-gray-300 mb-1">
-                Custom Pay@ E-Pay Base URL (Optional Override)
-              </label>
-              <div className="relative">
-                <input
-                  type="url"
-                  placeholder="https://e-api.payat-labs.io"
-                  value={apiUrl}
-                  onChange={(e) => setApiUrl(e.target.value)}
-                  className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl pl-3 pr-10 py-2.5 text-xs text-white outline-none font-mono"
-                />
-                <LinkIcon className="absolute right-3 top-3 w-4 h-4 text-gray-400 pointer-events-none" />
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-bold text-gray-300">
+                  Webhook
+                </label>
+                <button
+                  type="button"
+                  onClick={() => handleCopy('webhook-input', webhookUrl)}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[10px] font-bold inline-flex items-center gap-1 cursor-pointer"
+                >
+                  {copiedKey === 'webhook-input' ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                  <span>{copiedKey === 'webhook-input' ? 'Copied' : 'Copy Webhook'}</span>
+                </button>
               </div>
-              <p className="text-[10px] text-gray-400 mt-1">
-                Leave blank to automatically use <code className="text-[#FACC15]">https://e-api.payat-labs.io</code> (Live) or <code className="text-[#FACC15]">https://e-api.staging-payat-labs.io</code> (Staging).
+              <input
+                type="url"
+                placeholder={DEFAULT_SUPABASE_WEBHOOK_URL}
+                value={webhookUrlInput}
+                onChange={(e) => setWebhookUrlInput(e.target.value)}
+                className="w-full bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-emerald-300 outline-none font-mono"
+              />
+            </div>
+
+            <div className="flex items-center justify-between bg-black/50 border border-white/10 rounded-xl px-3 py-2.5">
+              <span className="text-xs font-bold text-gray-300">Encoding</span>
+              <span className="px-2.5 py-0.5 rounded-md bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-mono text-xs font-bold">
+                hex (HMAC-SHA256)
+              </span>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-black/60 border border-amber-500/30 space-y-2.5 text-[11px] text-gray-300">
+              <div className="flex items-center gap-2 font-bold text-[#FACC15]">
+                <Lock className="w-4 h-4 text-emerald-400 shrink-0" />
+                <span>Private Pay@ Secrets (Paste in Server &amp; Supabase Secrets)</span>
+              </div>
+              <p className="text-gray-400 leading-relaxed">
+                For security, private secrets are never stored in this screen. Paste these 3 values from Pay@ Team into your **Secrets** using these exact names:
+              </p>
+              <div className="space-y-1.5 font-mono text-[10px]">
+                <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded-lg">
+                  <span className="text-gray-300">Client ID →</span>
+                  <div className="flex items-center gap-1.5">
+                    <code className="text-[#FACC15] font-bold">PAYAT_CLIENT_ID</code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('sec-client-id', 'PAYAT_CLIENT_ID')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] cursor-pointer"
+                    >
+                      {copiedKey === 'sec-client-id' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded-lg">
+                  <span className="text-gray-300">Client secret →</span>
+                  <div className="flex items-center gap-1.5">
+                    <code className="text-[#FACC15] font-bold">PAYAT_CLIENT_SECRET</code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('sec-client-secret', 'PAYAT_CLIENT_SECRET')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] cursor-pointer"
+                    >
+                      {copiedKey === 'sec-client-secret' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded-lg">
+                  <span className="text-gray-300">HMAC signing secret →</span>
+                  <div className="flex items-center gap-1.5">
+                    <code className="text-emerald-300 font-bold">PAYAT_WEBHOOK_SECRET</code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('sec-hmac', 'PAYAT_WEBHOOK_SECRET')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] cursor-pointer"
+                    >
+                      {copiedKey === 'sec-hmac' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
+              </div>
+              <p className="text-[10px] text-gray-400">
+                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Also add <code className="text-[#FACC15]">FIXIE_URL</code> in server Secrets for Live Production.
               </p>
             </div>
 
-            <div className="p-3 rounded-xl bg-black/50 border border-white/10 flex items-start gap-2.5 text-[11px] text-gray-300">
-              <Lock className="w-4 h-4 text-emerald-400 shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-bold text-white">OAuth 2.0 Credentials &amp; Webhook Secret Stay Server-Side</div>
-                <p className="text-gray-400 leading-relaxed">
-                  Your server exchanges <code className="text-[#FACC15]">PAYAT_CLIENT_ID</code> + <code className="text-[#FACC15]">PAYAT_CLIENT_SECRET</code> (or <code className="text-[#FACC15]">PAYAT_SECRET_KEY</code>) via <code className="text-[#FACC15]">/oauth/v1/token</code>, creates links at <code className="text-[#FACC15]">/epay-api/payment-links</code>, and verifies <code className="text-[#FACC15]">X-Timestamp</code> / <code className="text-[#FACC15]">X-Signature</code> callbacks at <code className="text-[#FACC15]">/api/payat-webhook</code> using <code className="text-[#FACC15]">PAYAT_WEBHOOK_SECRET</code>.
-                </p>
+            <div className="pt-2 border-t border-white/10 space-y-2">
+              <label className="block text-xs font-bold text-gray-300">
+                Public Backend Server URL (Optional — for Android APK)
+              </label>
+              <div className="flex gap-2">
+                <input
+                  type="url"
+                  placeholder="https://your-deployed-app-url"
+                  value={backendUrl}
+                  onChange={(e) => setBackendUrl(e.target.value)}
+                  className="flex-1 bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-white outline-none font-mono"
+                />
+                <button
+                  type="button"
+                  disabled={testingBackend}
+                  onClick={handleTestBackendHealth}
+                  className="px-3 py-2 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-bold text-[#FACC15] shrink-0 cursor-pointer disabled:opacity-50"
+                >
+                  {testingBackend ? 'Testing...' : 'Test URL'}
+                </button>
               </div>
             </div>
 

@@ -137,7 +137,7 @@ const PRESET_ICONS: IconPreset[] = [
     id: 'vector-emblem',
     name: 'Vector Crest',
     description: 'Ultra-crisp gold circular crest with smart signal waves',
-    url: '/universal-band-logo.svg',
+    url: '/universal-band-logo.jpg',
     bg: '#080706',
     border: '#C9A86A',
   },
@@ -166,7 +166,7 @@ export const AppIconSettingsPage: React.FC = () => {
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [previewIconUrl, setPreviewIconUrl] = useState<string>(
-    customAppIconUrl || '/universal-band-logo.jpg'
+    customAppIconUrl || '/app-icon-preview.png'
   );
   const [activePreviewDevice, setActivePreviewDevice] = useState<'mobile' | 'browser' | 'badge'>('mobile');
   const [isUploading, setIsUploading] = useState<boolean>(false);
@@ -186,7 +186,7 @@ export const AppIconSettingsPage: React.FC = () => {
   // Sync preview if customAppIconUrl updates from Firestore
   useEffect(() => {
     if (!selectedFile) {
-      setPreviewIconUrl(customAppIconUrl || '/universal-band-logo.jpg');
+      setPreviewIconUrl(customAppIconUrl || '/app-icon-preview.png');
     }
   }, [customAppIconUrl, selectedFile]);
 
@@ -312,7 +312,7 @@ export const AppIconSettingsPage: React.FC = () => {
         text: 'Synced with current Brand Logo! Click "SAVE APP ICON FOR ALL USERS" to apply.',
       });
     } else {
-      setPreviewIconUrl('/universal-band-logo.svg');
+      setPreviewIconUrl('/universal-band-logo.jpg');
       setSelectedFile(null);
       setStatusMessage({
         type: 'success',
@@ -458,26 +458,6 @@ export const AppIconSettingsPage: React.FC = () => {
     }
   };
 
-  if (!isAdmin) {
-    return (
-      <div className="min-h-screen bg-[#0A0A0A] text-white flex items-center justify-center p-6">
-        <div className="max-w-sm w-full bg-[#141414] border border-red-500/30 rounded-3xl p-6 text-center space-y-4">
-          <Lock className="w-10 h-10 text-red-400 mx-auto" />
-          <h1 className="text-lg font-black text-white">Admin only</h1>
-          <p className="text-xs text-gray-400">
-            This setting is restricted to the Admin account.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigateTo('/')}
-            className="w-full py-2.5 px-4 rounded-xl bg-white/10 hover:bg-white/20 text-xs font-bold text-white cursor-pointer"
-          >
-            Back to Home
-          </button>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-white pb-24 pt-4 px-4 max-w-md mx-auto">

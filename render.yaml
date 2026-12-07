@@ -1,0 +1,33 @@
+services:
+  - type: web
+    name: universal-band-api
+    runtime: node
+    plan: free
+    buildCommand: npm install --legacy-peer-deps && npm run build
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: PAYAT_ENV
+        value: production
+      - key: PAYAT_TERMINAL_ID
+        value: TERM-001
+      - key: PAYAT_MERCHANT_ID
+        sync: false
+      - key: PAYAT_CLIENT_ID
+        sync: false
+      - key: PAYAT_CLIENT_SECRET
+        sync: false
+      - key: PAYAT_WEBHOOK_SECRET
+        sync: false
+      - key: APP_URL
+        sync: false
+      - key: VITE_SUPABASE_URL
+        value: https://oezdxdrzlthjjsxpcrrc.supabase.co
+      - key: VITE_SUPABASE_ANON_KEY
+        sync: false
+      - key: SUPABASE_SERVICE_ROLE_KEY
+        sync: false
+      - key: FIXIE_URL
+        sync: false

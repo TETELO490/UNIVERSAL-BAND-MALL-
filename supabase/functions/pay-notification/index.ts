@@ -1,7 +1,11 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const PROJECT_WEBHOOK_URL =
-  "https://oezdxdrzlthjjsxpcrrc.supabase.co/functions/v1/pay-notification";
+const SUPABASE_PROJECT_ORIGIN = "https://oezdxdrzlthjjsxpcrrc.supabase.co";
+const PROJECT_WEBHOOK_URLS = [
+  `${SUPABASE_PROJECT_ORIGIN}/functions/v1/payat-webhook`,
+  `${SUPABASE_PROJECT_ORIGIN}/functions/v1/pay-notification`,
+  `${SUPABASE_PROJECT_ORIGIN}/functions/v1/clever-api`,
+];
 const MAX_TIMESTAMP_DRIFT_MS = 300_000; // 5 minutes per Pay@ E-Pay spec
 
 function toHexLower(bytes: Uint8Array): string {
@@ -48,6 +52,11 @@ async function computeHmacSha256Hex(
 function buildCandidateUris(req: Request): string[] {
   const parsedUrl = new URL(req.url);
   const search = parsedUrl.search || "";
+  const rawPathname = parsedUrl.pathname || "/";
+  const normalizedFunctionsPath = rawPathname.startsWith("/functions/v1")
+    ? rawPathname
+    : `/functions/v1${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}`;
+
   const forwardedHost = (
     req.headers.get("x-forwarded-host") ||
     req.headers.get("host") ||
@@ -65,14 +74,16 @@ function buildCandidateUris(req: Request): string[] {
     candidates.add(`${configuredPublicUrl.replace(/\/+$/, "")}${search}`);
   }
 
-  // Supabase Edge Gateway strips `/functions/v1` internally from req.url
-  candidates.add(`${PROJECT_WEBHOOK_URL}${search}`);
+  // Reconstruct public /functions/v1/<slug> dynamically for any deployed function name
+  candidates.add(`${SUPABASE_PROJECT_ORIGIN}${normalizedFunctionsPath}${search}`);
+
+  for (const base of PROJECT_WEBHOOK_URLS) {
+    candidates.add(`${base}${search}`);
+  }
 
   if (forwardedHost) {
-    candidates.add(
-      `https://${forwardedHost}/functions/v1/pay-notification${search}`
-    );
-    candidates.add(`https://${forwardedHost}${parsedUrl.pathname}${search}`);
+    candidates.add(`https://${forwardedHost}${normalizedFunctionsPath}${search}`);
+    candidates.add(`https://${forwardedHost}${rawPathname}${search}`);
   }
 
   candidates.add(req.url);

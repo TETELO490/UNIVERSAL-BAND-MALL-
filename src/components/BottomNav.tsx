@@ -1,6 +1,6 @@
 import React from 'react';
 import { useApp } from '../context/AppContext';
-import { Home, Calendar, ShoppingBag, User, Ticket as TicketIcon } from 'lucide-react';
+import { Home, Calendar, ShoppingBag, User, Ticket as TicketIcon, Bike, Store } from 'lucide-react';
 import { getRoleScopedTickets } from '../utils/legacyCleanup';
 
 export const BottomNav: React.FC = () => {
@@ -34,7 +34,21 @@ export const BottomNav: React.FC = () => {
     return null;
   }
 
-  const isHome = currentRoute === '/' || currentRoute === '/home';
+  const isDriver = isLoggedIn && (currentUser?.role || '').toLowerCase() === 'driver';
+
+  const isHome =
+    currentRoute === '/' ||
+    currentRoute === '/home' ||
+    (isDriver && (currentRoute === '/driver' || currentRoute === '/driver-dashboard'));
+  const isShopTab =
+    currentRoute === '/stores' ||
+    currentRoute.startsWith('/store/') ||
+    currentRoute.startsWith('/stores/') ||
+    currentRoute === '/menu' ||
+    currentRoute === '/food' ||
+    currentRoute === '/events' ||
+    currentRoute.startsWith('/event/') ||
+    currentRoute.startsWith('/events/');
   const isEvents = currentRoute === '/events' || (currentRoute === '/' && window.location.hash === '#upcoming-events');
   const isTickets = currentRoute === '/tickets';
   const isCart = currentRoute === '/cart' || currentRoute === '/food-drinks' || currentRoute === '/orders';
@@ -49,7 +63,7 @@ export const BottomNav: React.FC = () => {
     : 0;
 
   const handleEventsClick = () => {
-    navigateTo('/events');
+    navigateTo(isDriver ? '/stores' : '/events');
   };
 
   const handleTicketsClick = () => {
@@ -88,7 +102,7 @@ export const BottomNav: React.FC = () => {
       className="fixed bottom-0 left-0 right-0 z-40 bg-[#0A0A0A]/95 backdrop-blur-md border-t border-white/10 px-2 shadow-2xl flex flex-col justify-center"
     >
       <div className="max-w-md w-full mx-auto grid grid-cols-5 gap-0.5 items-center">
-        {/* 1. Home (Discovery) */}
+        {/* 1. Home / Orders for Driver */}
         <button
           type="button"
           onClick={() => navigateTo('/')}
@@ -96,20 +110,28 @@ export const BottomNav: React.FC = () => {
             isHome ? 'text-[#FACC15]' : 'text-gray-400 hover:text-gray-200'
           }`}
         >
-          <Home className={`w-[21px] h-[21px] ${isHome ? 'stroke-[2.5]' : 'stroke-2'}`} />
-          <span className="text-[10px] font-bold tracking-tight">Home</span>
+          {isDriver ? (
+            <Bike className={`w-[21px] h-[21px] ${isHome ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          ) : (
+            <Home className={`w-[21px] h-[21px] ${isHome ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          )}
+          <span className="text-[10px] font-bold tracking-tight">{isDriver ? 'Orders' : 'Home'}</span>
         </button>
 
-        {/* 2. Events */}
+        {/* 2. Events (or Shop Mall for Driver) */}
         <button
           type="button"
           onClick={handleEventsClick}
           className={`flex flex-col items-center justify-center gap-0.5 min-h-[44px] py-0.5 transition-colors cursor-pointer ${
-            isEvents ? 'text-[#FACC15]' : 'text-gray-400 hover:text-gray-200'
+            (isDriver ? isShopTab : isEvents) ? 'text-[#FACC15]' : 'text-gray-400 hover:text-gray-200'
           }`}
         >
-          <Calendar className={`w-[21px] h-[21px] ${isEvents ? 'stroke-[2.5]' : 'stroke-2'}`} />
-          <span className="text-[10px] font-bold tracking-tight">Events</span>
+          {isDriver ? (
+            <Store className={`w-[21px] h-[21px] ${isShopTab ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          ) : (
+            <Calendar className={`w-[21px] h-[21px] ${isEvents ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          )}
+          <span className="text-[10px] font-bold tracking-tight">{isDriver ? 'Shop' : 'Events'}</span>
         </button>
 
         {/* 3. My Tickets */}

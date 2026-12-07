@@ -22,7 +22,6 @@ import {
   signOut,
   createUserWithEmailAndPassword,
   signInWithEmailAndPassword,
-  sendEmailVerification,
   sendPasswordResetEmail,
   updatePassword,
   updateProfile,
@@ -516,7 +515,7 @@ interface AppContextType {
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
-    paymentMethod?: 'wallet' | 'card' | 'snapscan';
+    paymentMethod?: 'wallet' | 'card' | 'payat';
     walletAmountToDeduct?: number;
     customItems?: CartItem[];
     eventId?: string;
@@ -736,7 +735,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Custom Logo state, defaults to the crisp luxury gold/black emblem or saved user logo
   const [customLogoUrl, setCustomLogoUrl] = useState<string>(() => {
     const saved = localStorage.getItem('ub_custom_logo');
-    if (saved) {
+    if (saved && !saved.includes('.svg') && !saved.includes('test-') && !saved.startsWith('data:image/svg')) {
       return saved;
     }
     return '/universal-band-logo.jpg';
@@ -758,11 +757,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Custom App Icon state (for PWA, favicon, mobile home screen, app launcher)
   const [customAppIconUrl, setCustomAppIconUrl] = useState<string>(() => {
     const saved = localStorage.getItem('ub_app_icon');
-    if (saved) {
+    if (saved && !saved.includes('.svg') && !saved.startsWith('data:image/svg')) {
       return saved;
     }
     const savedLogo = localStorage.getItem('ub_custom_logo');
-    if (savedLogo) {
+    if (savedLogo && !savedLogo.includes('.svg') && !savedLogo.startsWith('data:image/svg')) {
       return savedLogo;
     }
     return '/universal-band-logo.jpg';
@@ -2186,10 +2185,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
       if (activeModal) {
         setActiveModal(null);
+        if (currentRoute === '/driver' || currentRoute === '/driver-dashboard') {
+          setCurrentRoute('/');
+        }
         return;
       }
 
-      const isHome = currentRoute === '/' || currentRoute === '/home' || currentRoute === '/stores' || currentRoute === '/discovery';
+      const isDriverRole = (currentUser?.role || '').toLowerCase() === 'driver';
+      const isHome = isDriverRole
+        ? currentRoute === '/' || currentRoute === '/home' || currentRoute === '/driver' || currentRoute === '/driver-dashboard'
+        : currentRoute === '/' || currentRoute === '/home' || currentRoute === '/stores' || currentRoute === '/discovery';
       if (!isHome) {
         if (currentRoute.startsWith('/admin')) {
           void terminateAdminSession();
@@ -2467,8 +2472,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             setCurrentRoute('/');
             setActiveModal('store-manager');
           } else if (userRole === 'Driver') {
-            setCurrentRoute('/driver');
-            setActiveModal('driver-dashboard');
+            setActiveModal(null);
+            setCurrentRoute('/');
           } else if (userRole === 'Shop Worker') {
             const targetStoreId = gProfile.assignedStoreId || '';
             setSelectedStoreId(targetStoreId);
@@ -6100,8 +6105,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       } catch (e) {}
 
-      // 2. Immediately call sendEmailVerification(auth.currentUser)
-      await sendEmailVerification(userCredential.user, getActionCodeSettings());
+      // 2. supabase.auth.signUp() automatically sends the signup confirmation email if enabled;
+      // avoid calling sendEmailVerification immediately so we don't hit Supabase's hourly email limit.
 
       // 3. Save user to Firestore starting with R0.00 balance
       const signupBal = 0;
@@ -6165,6 +6170,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: 'Invalid email address provided.' };
       } else if (authErr?.code === 'auth/weak-password') {
         return { success: false, error: 'Password must be at least 6 characters.' };
+      } else if (authErr?.code === 'auth/too-many-requests') {
+        return {
+          success: false,
+          error: 'Email rate limit exceeded for this hour. Please wait a bit or turn off "Confirm email" / set custom SMTP in Supabase Authentication.',
+        };
       } else if (authErr?.code === 'auth/network-request-failed') {
         return { success: false, error: 'Network error. Please check your internet connection.' };
       }
@@ -6424,7 +6434,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else if (role === 'Seller') {
           setActiveModal('store-manager');
         } else if (role === 'Driver') {
-          setActiveModal('driver-dashboard');
+          setActiveModal(null);
+          setCurrentRoute('/');
         } else if (role === 'Shop Worker' && loggedInUser.assignedStoreId) {
           setCurrentRoute(`/stores/${loggedInUser.assignedStoreId}`);
         } else {
@@ -6584,7 +6595,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ) {
             return {
               success: false,
-              error: 'Android Google Sign-In Error 10 (DEVELOPER_ERROR): The APK signing SHA-1 certificate does not match the OAuth Android client for package "com.universalband.mall" (Client ID: 186057622178-i320v89cavabi40htj1m5kutknbcf2j9.apps.googleusercontent.com). Add your APK\'s SHA-1 in Google Cloud Console, or log in with Email & Password.',
+              error: 'Android Google Sign-In Error 10 (DEVELOPER_ERROR): This APK\'s signing SHA-1 certificate is not yet registered in Google Cloud Console for "com.universalband.mall". Please log in with your Email & Password or South African Phone Number above, or add your APK\'s SHA-1 fingerprint in Google Cloud Console.',
             };
           }
 
@@ -6854,8 +6865,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setCurrentRoute('/');
           setActiveModal('store-manager');
         } else if (userRole === 'Driver') {
-          setCurrentRoute('/driver');
-          setActiveModal('driver-dashboard');
+          setActiveModal(null);
+          setCurrentRoute('/');
         } else if (userRole === 'Shop Worker') {
           const workerStoreId = resolvedAssignedStoreId || '';
           setSelectedStoreId(workerStoreId);
@@ -7838,7 +7849,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
-    paymentMethod?: 'wallet' | 'card' | 'snapscan';
+    paymentMethod?: 'wallet' | 'card' | 'payat';
     walletAmountToDeduct?: number;
     customItems?: CartItem[];
     eventId?: string;
@@ -7893,11 +7904,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const platformFee = calculatePlatformFee(totalQuantity);
     const total = subtotal + platformFee + (deliveryFee || 0);
 
-    // 3. Wallet payment check (skip full wallet charge when paid via verified SnapScan)
+    // 3. Wallet payment check (skip full wallet charge when paid via verified Pay@ Gateway)
     const walletCharge =
       typeof walletAmountToDeduct === 'number' && Number.isFinite(walletAmountToDeduct)
         ? Math.max(0, Math.min(total, walletAmountToDeduct))
-        : orderPaymentMethod === 'snapscan'
+        : orderPaymentMethod === 'payat'
         ? 0
         : total;
 
@@ -8029,11 +8040,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         amount: -walletCharge,
         reference: orderNumber,
       });
-    } else if (orderPaymentMethod === 'snapscan') {
+    } else if (orderPaymentMethod === 'payat') {
       addWalletTransaction({
         type: 'purchase',
         title: `${storeName} Order (${orderNumber})`,
-        subtitle: `Paid via SnapScan (R${total.toFixed(2)}) • Ready for pickup`,
+        subtitle: `Paid via Pay@ Gateway (R${total.toFixed(2)}) • Ready for pickup`,
         amount: 0,
         reference: orderNumber,
       });

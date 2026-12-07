@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useApp } from '../context/AppContext';
 import {
   Mail,
@@ -12,12 +12,15 @@ import {
   ArrowLeft,
   RefreshCw,
   ExternalLink,
+  ChevronDown,
+  ChevronUp,
+  KeyRound,
 } from 'lucide-react';
 import {
   sendFirebaseVerificationLink,
   checkFirebaseEmailVerified,
 } from '../utils/emailVerificationService';
-import { auth, SUPPORT_EMAIL, SUPPORT_PHONE } from '../supabase';
+import { auth, supabase, SUPPORT_EMAIL, SUPPORT_PHONE } from '../supabase';
 import { AccountSecurityVerification } from '../components/multilock/AccountSecurityVerification';
 import { UserProfile } from '../types';
 
@@ -45,6 +48,41 @@ export const LoginPage: React.FC = () => {
   const [isInSecurityVerify, setIsInSecurityVerify] = useState<boolean>(false);
   const [pendingSecurityUser, setPendingSecurityUser] = useState<UserProfile | null>(null);
   const [securityTargetEmail, setSecurityTargetEmail] = useState<string>('');
+  const [showShaHelp, setShowShaHelp] = useState<boolean>(false);
+  const [isSendingMagicLink, setIsSendingMagicLink] = useState<boolean>(false);
+  const identifierInputRef = useRef<HTMLInputElement>(null);
+
+  const handleSendMagicLink = async () => {
+    const rawId = identifier.trim();
+    const targetEmail = (rawId && rawId.includes('@') ? rawId : 'tetelophokwane98@gmail.com').toLowerCase();
+    
+    setIsSendingMagicLink(true);
+    setError(null);
+    setGoogleError(null);
+    setInfoMessage(null);
+
+    try {
+      const { error: otpErr } = await supabase.auth.signInWithOtp({
+        email: targetEmail,
+        options: {
+          emailRedirectTo: typeof window !== 'undefined' ? window.location.origin : undefined,
+        },
+      });
+      if (otpErr) {
+        if (otpErr.message?.includes('rate limit') || otpErr.message?.includes('seconds')) {
+          setInfoMessage(`A login link was already sent to ${targetEmail}! Please check your Gmail Inbox and Spam folder.`);
+        } else {
+          setError(otpErr.message || 'Could not send login link.');
+        }
+      } else {
+        setInfoMessage(`1-Tap login link sent to ${targetEmail}! Open your email and tap the link to log in directly.`);
+      }
+    } catch (e: any) {
+      setError(e?.message || 'Failed to send login link.');
+    } finally {
+      setIsSendingMagicLink(false);
+    }
+  };
 
   // Show notice if returning from resetting password & clear any stale recovery flag
   useEffect(() => {
@@ -192,14 +230,14 @@ export const LoginPage: React.FC = () => {
       <div className="text-center mb-6">
         <div className="inline-flex items-center justify-center w-16 h-16 rounded-full overflow-hidden border border-[#C9A86A] bg-black shadow-xl shadow-black/80 mb-3 p-1">
           <img
-            src={customLogoUrl || '/universal-band-logo.svg'}
+            src={customLogoUrl && !customLogoUrl.includes('.svg') ? customLogoUrl : '/universal-band-logo.jpg'}
             alt="Universal Band"
             className="w-full h-full object-contain rounded-full"
             referrerPolicy="no-referrer"
             onError={(e) => {
               const target = e.currentTarget;
-              if (!target.src.includes('universal-band-logo.svg')) {
-                target.src = '/universal-band-logo.svg';
+              if (!target.src.includes('universal-band-logo.jpg')) {
+                target.src = '/universal-band-logo.jpg';
               }
             }}
           />
@@ -274,6 +312,7 @@ export const LoginPage: React.FC = () => {
                 <Smartphone className="w-4 h-4" />
               </div>
               <input
+                ref={identifierInputRef}
                 type="text"
                 required
                 value={identifier}
@@ -378,19 +417,110 @@ export const LoginPage: React.FC = () => {
             <span>Continue with Google</span>
           </button>
 
-          {googleError && (
-            <div className="mt-2.5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2 animate-in fade-in">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
-              <span className="leading-relaxed">{googleError}</span>
-            </div>
-          )}
+          {googleError && (() => {
+            const isShaError =
+              googleError.includes('DEVELOPER_ERROR') ||
+              googleError.includes('SHA-1') ||
+              googleError.includes('Error 10');
+
+            if (isShaError) {
+              return (
+                <div className="mt-3 p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs space-y-2.5 animate-in fade-in">
+                  <div className="flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 text-amber-400 mt-0.5" />
+                    <div className="space-y-1">
+                      <p className="font-bold text-white text-xs">
+                        Google Sign-In needs APK Setup
+                      </p>
+                      <p className="text-[11px] text-amber-200/90 leading-relaxed">
+                        Google Play Services blocks sign-in until this installed APK's SHA-1 certificate is added to Google Cloud Console.
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="pt-1 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      onClick={handleSendMagicLink}
+                      disabled={isSendingMagicLink}
+                      className="w-full py-2.5 px-3 bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold text-xs rounded-xl transition flex items-center justify-center gap-1.5 shadow cursor-pointer disabled:opacity-50"
+                    >
+                      <Mail className="w-4 h-4 shrink-0 text-black" />
+                      <span>{isSendingMagicLink ? 'Sending 1-Tap link...' : 'Email Me 1-Tap Login Link (No Setup Needed)'}</span>
+                    </button>
+
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          identifierInputRef.current?.focus();
+                          identifierInputRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                        }}
+                        className="flex-1 py-2 px-3 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <Smartphone className="w-3.5 h-3.5 shrink-0" />
+                        <span>Use Password</span>
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => navigateTo('/forgot-password')}
+                        className="py-2 px-3 bg-white/10 hover:bg-white/15 text-white font-semibold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer"
+                      >
+                        <KeyRound className="w-3.5 h-3.5 shrink-0" />
+                        <span>Forgot Password?</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="border-t border-amber-500/20 pt-2">
+                    <button
+                      type="button"
+                      onClick={() => setShowShaHelp(!showShaHelp)}
+                      className="text-[11px] text-amber-300 hover:text-white flex items-center justify-between w-full font-medium cursor-pointer"
+                    >
+                      <span>How to fix SHA-1 (for app developers)</span>
+                      {showShaHelp ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
+                    </button>
+
+                    {showShaHelp && (
+                      <div className="mt-2 p-2.5 rounded-lg bg-black/60 border border-white/10 text-[10.5px] text-gray-300 space-y-1.5 leading-relaxed">
+                        <p className="text-[11px] text-amber-300 font-bold">Steps to register APK SHA-1 with Google &amp; Supabase:</p>
+                        <p className="text-gray-400">1. In terminal, run: <code className="text-[#FACC15] font-mono">./gradlew signingReport</code> to get your SHA-1.</p>
+                        <p className="text-gray-400">2. Go to <strong className="text-white">Google Cloud Console</strong> → Credentials → Create Credentials → OAuth Client ID → Android.</p>
+                        <p className="text-gray-400">3. Set package name to <code className="text-white font-mono">com.universalband.mall</code> and paste your SHA-1.</p>
+                        <p className="text-gray-400">4. In <strong className="text-white">Supabase Dashboard</strong> → Auth → Providers → Google, ensure <strong className="text-white">Skip nonce checks</strong> is ON.</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            }
+
+            return (
+              <div className="mt-2.5 p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs flex items-start gap-2 animate-in fade-in">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400 mt-0.5" />
+                <span className="leading-relaxed">{googleError}</span>
+              </div>
+            );
+          })()}
         </div>
 
-        {/* Registration temporarily bypassed */}
-        <div className="mt-5 text-center space-y-3">
-          <p className="text-[11px] text-gray-500">
-            Registration is temporarily bypassed for direct login.
-          </p>
+        {/* Register / Create Account Link */}
+        <div className="mt-5 pt-4 border-t border-white/10 text-center space-y-3">
+          <div className="space-y-2">
+            <p className="text-xs text-gray-400">
+              Don&apos;t have an account yet?
+            </p>
+            <button
+              type="button"
+              onClick={() => navigateTo('/register')}
+              className="w-full py-2.5 px-4 bg-white/5 hover:bg-white/10 border border-[#FACC15]/40 text-[#FACC15] font-extrabold text-xs rounded-xl transition flex items-center justify-center gap-1.5 cursor-pointer active:scale-[0.98]"
+            >
+              <span>Create Account / Register</span>
+              <ArrowRight className="w-3.5 h-3.5 stroke-[2.5]" />
+            </button>
+          </div>
 
           <button
             type="button"

@@ -4,10 +4,26 @@
   "webDir": "dist",
   "server": {
     "androidScheme": "https",
-    "allowNavigation": ["pos.snapscan.io", "*.snapscan.io"],
+    "allowNavigation": [
+      "*.payat.io",
+      "*.staging-payat.io",
+      "payat.io",
+      "e.payat.io",
+      "aws-e.staging-payat.io",
+      "*.google.com",
+      "accounts.google.com"
+    ],
     "overrideUserAgent": "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
   },
   "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1500,
+      "launchAutoHide": true,
+      "backgroundColor": "#000000",
+      "androidSplashResourceName": "splash",
+      "androidScaleType": "CENTER_CROP",
+      "showSpinner": false
+    },
     "GoogleAuth": {
       "scopes": ["profile", "email"],
       "clientId": "186057622178-i320v89cavabi40htj1m5kutknbcf2j9.apps.googleusercontent.com",
