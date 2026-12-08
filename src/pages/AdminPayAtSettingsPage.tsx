@@ -136,9 +136,15 @@ export const AdminPayAtSettingsPage: React.FC = () => {
           setMode(resolvedMode);
         }
         await loadDiagnostics(resolvedMode);
-      } catch {
+      } catch (err: any) {
         if (!active) return;
-        setErrorMsg('Failed to load Pay@ Gateway settings.');
+        setDiagnostics({
+          environment: mode === 'sandbox' ? 'staging' : 'production',
+          baseUrl: mode === 'sandbox' ? 'https://e-api.staging-payat-labs.io' : 'https://e-api.payat-labs.io',
+          oauthOk: false,
+          oauthErrorCode: 'LOAD_ERROR',
+          oauthError: err?.message || 'Could not load Pay@ diagnostics from server.',
+        });
       } finally {
         if (active) setLoading(false);
       }
