@@ -17,7 +17,7 @@ const ENV_BACKEND_ORIGIN = String(
   .replace(/\/+$/, '');
 
 const FALLBACK_BACKEND_ORIGIN =
-  'https://ais-pre-qg6ueutevpurrokkvgbhp2-930625502633.europe-west2.run.app';
+  'https://ais-dev-qg6ueutevpurrokkvgbhp2-930625502633.europe-west2.run.app';
 
 export function isValidPublicBackendUrl(url?: string | null): boolean {
   const clean = String(url || '').trim();
