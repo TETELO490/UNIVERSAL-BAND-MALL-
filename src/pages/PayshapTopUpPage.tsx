@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { ArrowLeft, Wallet, CreditCard, ExternalLink, ShieldCheck } from 'lucide-react';
 import { PayAtWebViewModal } from '../components/modals/PayAtWebViewModal';
 import { doc, getDoc, db } from '../supabase';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../utils/apiHelper';
+import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
   const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
@@ -89,7 +89,7 @@ export const PayshapTopUpPage: React.FC = () => {
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || !data.paymentUrl) {
+      if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(data.paymentUrl)) {
         throw new Error(data?.error || `Pay@ E-Pay server returned HTTP ${res.status}`);
       }
 

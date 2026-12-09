@@ -32,6 +32,25 @@ export function isValidPublicBackendUrl(url?: string | null): boolean {
   }
 }
 
+export function isSafeHttpsPaymentUrl(url?: string | null): boolean {
+  const clean = String(url || '').trim();
+  if (!clean) return false;
+  try {
+    const parsed = new URL(clean);
+    if (parsed.protocol === 'https:') return true;
+    if (
+      typeof window !== 'undefined' &&
+      parsed.protocol === 'http:' &&
+      parsed.origin === window.location.origin
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export function getCachedBackendUrl(): string {
   try {
     if (typeof localStorage !== 'undefined') {

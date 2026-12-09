@@ -31,6 +31,7 @@ import {
 import { Footer } from '../components/Footer';
 import { isEventExpired } from '../utils/dateHelper';
 import { getEventTicketStats } from '../utils/eventTicketLimit';
+import { isAuthorizedAdminEmail } from '../utils/cryptoHelper';
 
 type CategoryFilter = 'ALL' | 'Shops' | 'Food' | 'Delivery' | 'Events';
 
@@ -87,8 +88,7 @@ export const StoresPage: React.FC = () => {
 
   const isUserLoggedIn = Boolean(
     firebaseUser ||
-    (currentUser?.isRegistered && currentUser?.id !== 'guest_user') ||
-    localStorage.getItem('ub_admin_session') === 'true'
+    (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
 
   const roleLower = (currentUser?.role || '').toLowerCase();
@@ -96,8 +96,12 @@ export const StoresPage: React.FC = () => {
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
-  const isAdmin = has5LocksPassed && (roleLower === 'admin' || localStorage.getItem('ub_admin_session') === 'true');
-  const isPromoter = roleLower === 'promoter' || roleLower === 'event organiser';
+  const isAdmin = Boolean(
+    isUserLoggedIn &&
+      has5LocksPassed &&
+      (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email))
+  );
+  const isPromoter = isUserLoggedIn && (roleLower === 'promoter' || roleLower === 'event organiser');
 
   // Available upcoming events (filter out expired: events before today disappear from discovery)
   const safeEvents = Array.isArray(events) ? events : [];

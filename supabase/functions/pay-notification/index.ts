@@ -307,14 +307,16 @@ Deno.serve(async (req: Request) => {
   }
 
   if (matchedTickets.size === 0 && merchantReference) {
-    const safeRef = merchantReference.replace(/[%_]/g, "");
-    const { data: byRef } = await supabase
-      .from("tickets")
-      .select("id, data")
-      .filter("data->>payshapReference", "ilike", `%${safeRef}%`)
-      .limit(5);
-    for (const row of byRef || []) {
-      matchedTickets.set(row.id, row.data);
+    const safeRef = merchantReference.replace(/[^a-zA-Z0-9_-]/g, "");
+    if (safeRef.length >= 6) {
+      const { data: byRef } = await supabase
+        .from("tickets")
+        .select("id, data")
+        .filter("data->>payshapReference", "ilike", `%${safeRef}%`)
+        .limit(5);
+      for (const row of byRef || []) {
+        matchedTickets.set(row.id, row.data);
+      }
     }
   }
 

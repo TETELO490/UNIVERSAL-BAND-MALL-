@@ -22,7 +22,7 @@ import { doc, collection, setDoc, serverTimestamp, db } from '../../supabase';
 import confetti from 'canvas-confetti';
 import { resolveCustomerQrId } from '../../utils/customerQr';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
+import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface FoodReserveModalProps {
   item: MenuItemDoc;
@@ -283,7 +283,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success || !data?.paymentUrl) {
+        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(data?.paymentUrl)) {
           throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
         }
 

@@ -39,16 +39,18 @@ export const AdminEventsPage: React.FC = () => {
   } = useApp();
 
   const roleLower = (currentUser?.role || '').toLowerCase();
+  const isRegisteredAdminUser = Boolean(
+    currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user'
+  );
   const has5LocksPassed =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
   const isAdmin =
+    isRegisteredAdminUser &&
     has5LocksPassed &&
-    (roleLower === 'admin' ||
-      isAuthorizedAdminEmail(currentUser?.email) ||
-      localStorage.getItem('ub_admin_session') === 'true');
+    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
 
   const [isSmsModalOpen, setIsSmsModalOpen] = useState<boolean>(false);
   const [selectedPayshapTicket, setSelectedPayshapTicket] = useState<Ticket | null>(null);

@@ -325,6 +325,16 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
         ? { lat: liveDriverCoords.lat, lng: liveDriverCoords.lng }
         : null;
 
+    const buildSafePopupContent = (heading: string, labelText: string): HTMLDivElement => {
+      const container = document.createElement('div');
+      const strong = document.createElement('strong');
+      strong.textContent = heading;
+      container.appendChild(strong);
+      container.appendChild(document.createElement('br'));
+      container.appendChild(document.createTextNode(labelText));
+      return container;
+    };
+
     // 1. Shop marker
     if (shopPos) {
       if (!shopMarkerRef.current) {
@@ -336,7 +346,7 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
         });
         shopMarkerRef.current = L.marker([shopPos.lat, shopPos.lng], { icon: shopIcon })
           .addTo(map)
-          .bindPopup(`<b>SHOP PICKUP</b><br>${storeLabel || 'Registered Shop'}`);
+          .bindPopup(buildSafePopupContent('SHOP PICKUP', storeLabel || 'Registered Shop'));
       } else {
         shopMarkerRef.current.setLatLng([shopPos.lat, shopPos.lng]);
       }
@@ -353,7 +363,7 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
         });
         customerMarkerRef.current = L.marker([customerPos.lat, customerPos.lng], { icon: customerIcon })
           .addTo(map)
-          .bindPopup(`<b>CUSTOMER DROP-OFF</b><br>${customerLabel || 'Customer Location'}`);
+          .bindPopup(buildSafePopupContent('CUSTOMER DROP-OFF', customerLabel || 'Customer Location'));
       } else {
         customerMarkerRef.current.setLatLng([customerPos.lat, customerPos.lng]);
       }

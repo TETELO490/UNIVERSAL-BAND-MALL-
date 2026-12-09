@@ -632,7 +632,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const openEventFoodPreorder = (event: EventItem) => {
     const role = (currentUser?.role || '').toLowerCase();
+    const isRegisteredUser = Boolean(currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user');
     const isAdmin =
+      isRegisteredUser &&
       (role === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
       localStorage.getItem('ub_admin_session') === 'true' &&
       sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
@@ -1036,12 +1038,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const isAdminSessionActive = () => {
     const cu = currentUserRef.current;
-    const roleLower = (cu?.role || '').toLowerCase();
-    return Boolean(
-      roleLower === 'admin' ||
-        isAuthorizedAdminEmail(cu?.email) ||
-        localStorage.getItem('ub_admin_session') === 'true'
-    );
+    return isUserVerifiedAdminSession(cu);
   };
 
   const prevTicketMapRef = useRef<Map<string, Ticket>>(new Map());
@@ -5317,10 +5314,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const addNewEvent = async (eventData: Omit<EventItem, 'id'>): Promise<boolean> => {
     setEventActionError(null);
     const roleLower = (currentUser.role || '').toLowerCase();
-    const isAdminUser =
-      roleLower === 'admin' ||
-      isAuthorizedAdminEmail(currentUser?.email) ||
-      localStorage.getItem('ub_admin_session') === 'true';
+    const isAdminUser = isUserVerifiedAdminSession(currentUser);
 
     if (!isAdminUser && (roleLower === 'promoter' || roleLower === 'event organiser')) {
       const allowedStore = currentUser.assignedStoreId;
@@ -5416,10 +5410,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setEventActionError(null);
     const existingEvent = events.find((e) => e.id === eventId);
     const roleLower = (currentUser.role || '').toLowerCase();
-    const isAdminUser =
-      roleLower === 'admin' ||
-      isAuthorizedAdminEmail(currentUser?.email) ||
-      localStorage.getItem('ub_admin_session') === 'true';
+    const isAdminUser = isUserVerifiedAdminSession(currentUser);
 
     if (!isAdminUser) {
       const isCreator = existingEvent?.creatorId && existingEvent.creatorId === currentUser.id;

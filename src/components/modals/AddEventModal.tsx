@@ -42,16 +42,18 @@ export const AddEventModal: React.FC = () => {
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   const roleLower = (currentUser?.role || '').toLowerCase();
+  const isRegisteredUser = Boolean(
+    currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user'
+  );
   const has5LocksPassed =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
   const isAdmin =
+    isRegisteredUser &&
     has5LocksPassed &&
-    (roleLower === 'admin' ||
-      isAuthorizedAdminEmail(currentUser?.email) ||
-      localStorage.getItem('ub_admin_session') === 'true');
+    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
 
   const isEditing = Boolean(editingEvent);
 

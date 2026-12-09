@@ -45,8 +45,7 @@ export const AdminLivePaymentsPage: React.FC = () => {
 
   const isUserLoggedIn = Boolean(
     firebaseUser ||
-      (currentUser?.isRegistered && currentUser?.id !== 'guest_user') ||
-      localStorage.getItem('ub_admin_session') === 'true'
+      (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
 
   const roleLower = (currentUser?.role || '').toLowerCase();
@@ -58,9 +57,7 @@ export const AdminLivePaymentsPage: React.FC = () => {
   const isAdmin =
     isUserLoggedIn &&
     has5LocksPassed &&
-    (roleLower === 'admin' ||
-      isAuthorizedAdminEmail(currentUser?.email) ||
-      localStorage.getItem('ub_admin_session') === 'true');
+    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
 
   const [isScanningNow, setIsScanningNow] = useState<boolean>(false);
   const [scanResultSummary, setScanResultSummary] = useState<string | null>(null);

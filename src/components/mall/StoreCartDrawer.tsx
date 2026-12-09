@@ -34,7 +34,7 @@ import {
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 import { PayAtWebViewModal } from '../modals/PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
+import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -482,7 +482,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
             }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.success || !data.paymentUrl) {
+          if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(data.paymentUrl)) {
             throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
           }
 

@@ -17,15 +17,83 @@ async function startServer() {
 
   app.disable('x-powered-by');
 
-  // CORS & Security headers compatible with embedded preview iframes and Capacitor native Android
+  const parseAllowedOriginList = (): Set<string> => {
+    const origins = new Set<string>([
+      'capacitor://localhost',
+      'https://localhost',
+      'https://universalbandmallt.co.za',
+      'https://www.universalbandmallt.co.za',
+    ]);
+    const rawVars = [
+      process.env.APP_URL,
+      process.env.VITE_BACKEND_URL,
+      process.env.VITE_PUBLIC_APP_URL,
+      process.env.CORS_ALLOWED_ORIGINS,
+    ]
+      .filter(Boolean)
+      .join(',');
+    for (const item of rawVars.split(',')) {
+      const clean = item.trim().replace(/\/+$/, '');
+      if (!clean) continue;
+      try {
+        origins.add(new URL(clean).origin);
+      } catch {}
+    }
+    return origins;
+  };
+
+  const configuredAllowedOrigins = parseAllowedOriginList();
+
+  const isAllowedCorsOrigin = (rawOrigin: string | undefined, req: express.Request): boolean => {
+    const clean = String(rawOrigin || '').trim().replace(/\/+$/, '');
+    if (!clean) return false;
+    if (configuredAllowedOrigins.has(clean)) return true;
+
+    const reqHost = String(req.headers['x-forwarded-host'] || req.get('host') || '')
+      .split(',')[0]
+      .trim()
+      .toLowerCase();
+
+    try {
+      const parsed = new URL(clean);
+      const hostname = parsed.hostname.toLowerCase();
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        if (hostname === 'localhost' || hostname === '127.0.0.1') return true;
+        if (reqHost && parsed.host.toLowerCase() === reqHost) return true;
+      }
+      if (parsed.protocol === 'https:') {
+        if (
+          hostname === 'universalbandmallt.co.za' ||
+          hostname.endsWith('.universalbandmallt.co.za') ||
+          hostname.endsWith('.run.app') ||
+          hostname.endsWith('.aistudio.google.com') ||
+          hostname.endsWith('.ai.studio')
+        ) {
+          return true;
+        }
+      }
+    } catch {}
+    return false;
+  };
+
+  // CORS & Security headers compatible with allowlisted origins, embedded preview iframes, and Capacitor native Android
   app.use((req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const reqOrigin = String(req.headers.origin || '').trim();
+    const originAllowed = reqOrigin ? isAllowedCorsOrigin(reqOrigin, req) : false;
+    if (originAllowed) {
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Vary', 'Origin');
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
     if (req.method === 'OPTIONS') {
+      if (reqOrigin && !originAllowed) {
+        res.sendStatus(403);
+        return;
+      }
       res.sendStatus(204);
       return;
     }
@@ -65,6 +133,7 @@ async function startServer() {
 
   const SERVER_ADMIN_EMAILS = new Set(
     [
+      'tetelophokwane98@gmail.com',
       'admin@universalband.co.za',
       'admin@ub.co.za',
       ...String(process.env.VITE_ADMIN_EMAILS || process.env.ADMIN_EMAILS || '')
@@ -97,15 +166,37 @@ async function startServer() {
       const userJson: any = await userRes.json().catch(() => null);
       const id = String(userJson?.id || '').trim();
       const email = String(userJson?.email || '').trim().toLowerCase();
+      const isEmailConfirmed = Boolean(userJson?.email_confirmed_at || userJson?.confirmed_at);
       if (!id) return null;
       return {
         id,
         email,
-        isAdmin: Boolean(email && SERVER_ADMIN_EMAILS.has(email)),
+        isAdmin: Boolean(email && isEmailConfirmed && SERVER_ADMIN_EMAILS.has(email)),
       };
     } catch {
       return null;
     }
+  };
+
+  const ATTACH_TOKEN_SECRET = String(
+    process.env.PAYAT_WEBHOOK_SECRET ||
+      process.env.PAYAT_CLIENT_SECRET ||
+      process.env.PAYAT_SECRET_KEY ||
+      crypto.randomBytes(32).toString('hex')
+  ).trim();
+
+  const signAttachToken = (paymentKey: string, merchantReference: string): string => {
+    const payload = `${paymentKey}|${merchantReference}`;
+    return crypto.createHmac('sha256', ATTACH_TOKEN_SECRET).update(payload).digest('hex');
+  };
+
+  const verifyAttachToken = (token: string, paymentKey: string, merchantReference: string): boolean => {
+    const clean = String(token || '').trim().toLowerCase();
+    if (!/^[a-f0-9]{64}$/.test(clean)) return false;
+    const expected = signAttachToken(paymentKey, merchantReference);
+    const a = Buffer.from(clean, 'utf8');
+    const b = Buffer.from(expected, 'utf8');
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
 
 
@@ -129,7 +220,10 @@ async function startServer() {
 
   const getFixieProxyUrl = (): string => {
     const raw = String(
-      process.env.FIXIE_URL || process.env.FIXIE_PROXY_URL || process.env.PAYAT_PROXY_URL || ''
+      process.env.FIXIE_URL ||
+        process.env.FIXIE_PROXY_URL ||
+        process.env.PAYAT_PROXY_URL ||
+        ''
     ).trim();
     if (!raw) return '';
     const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
@@ -586,14 +680,21 @@ async function startServer() {
     const isLocalOrigin = (val: string) =>
       /(^|\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/i.test(val);
     const reqOrigin = String(req.headers.origin || '').trim().replace(/\/+$/, '');
-    if (reqOrigin && /^https:\/\//i.test(reqOrigin) && !isLocalOrigin(reqOrigin)) {
+    if (
+      reqOrigin &&
+      /^https:\/\//i.test(reqOrigin) &&
+      !isLocalOrigin(reqOrigin) &&
+      isAllowedCorsOrigin(reqOrigin, req)
+    ) {
       return reqOrigin;
     }
     const fwdProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
     const fwdHost = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
-    if (fwdHost && fwdProto === 'https' && !isLocalOrigin(fwdHost)) return `https://${fwdHost}`;
+    if (fwdHost && fwdProto === 'https' && !isLocalOrigin(fwdHost)) {
+      const candidate = `https://${fwdHost}`;
+      if (isAllowedCorsOrigin(candidate, req)) return candidate;
+    }
     if (envUrl && /^https:\/\//i.test(envUrl) && !isLocalOrigin(envUrl)) return envUrl;
-    if (fwdHost && !isLocalOrigin(fwdHost)) return `https://${fwdHost}`;
     return 'https://universalbandmallt.co.za';
   };
 
@@ -772,16 +873,23 @@ async function startServer() {
         return;
       }
 
-      const envConfig = await resolveEpayEnvironmentAsync(bodyMode);
+      const caller = await verifyCallerSession(req);
+      const isAdminCaller = Boolean(caller?.isAdmin);
+      const envConfig = await resolveEpayEnvironmentAsync(isAdminCaller ? bodyMode : undefined);
       const envMerchantRaw = String(process.env.PAYAT_MERCHANT_ID || '').trim();
-      const bodyMerchantRaw = String(bodyMerchantId || envConfig.publicSettings?.merchantId || '').trim();
+      const bodyMerchantRaw = String(
+        (isAdminCaller ? bodyMerchantId : '') || envConfig.publicSettings?.merchantId || ''
+      ).trim();
       const merchantId = normalizePayAtMerchantId(
         envMerchantRaw && envMerchantRaw !== '11700_951424'
           ? envMerchantRaw
           : bodyMerchantRaw || envMerchantRaw
       );
       const rawTerminal = String(
-        process.env.PAYAT_TERMINAL_ID || bodyTerminalId || envConfig.publicSettings?.terminalId || 'TERM-001'
+        process.env.PAYAT_TERMINAL_ID ||
+          (isAdminCaller ? bodyTerminalId : '') ||
+          envConfig.publicSettings?.terminalId ||
+          'TERM-001'
       ).trim();
       const terminalId =
         !rawTerminal ||
@@ -906,6 +1014,8 @@ async function startServer() {
         return;
       }
 
+      const attachToken = signAttachToken(paymentKey || '', merchantReference);
+
       const sessionEntry: StoredPayAtSession = {
         status: 'OPEN',
         reference: merchantReference,
@@ -926,6 +1036,7 @@ async function startServer() {
         success: true,
         paymentKey,
         sessionId: paymentKey || merchantReference,
+        attachToken,
         paymentUrl,
         checkoutUrl: paymentUrl,
         accountNumber,
@@ -1041,7 +1152,8 @@ async function startServer() {
       }
 
       if (resolvedPaymentKey) {
-        const envConfig = await resolveEpayEnvironmentAsync(mode);
+        const caller = await verifyCallerSession(req);
+        const envConfig = await resolveEpayEnvironmentAsync(caller?.isAdmin ? mode : undefined);
         try {
           const apiRes = await epayFetch(
             envConfig,
@@ -1162,9 +1274,9 @@ async function startServer() {
   });
 
   // Attach ticketId to an existing Pay@ checkout session created just before ticket creation
-  app.post('/api/payat/attach-ticket', (req, res) => {
+  app.post('/api/payat/attach-ticket', async (req, res) => {
     try {
-      const { paymentKey, reference, ticketId } = req.body || {};
+      const { paymentKey, reference, ticketId, attachToken } = req.body || {};
       const cleanTicketId = String(ticketId || '').trim();
       const keys = [paymentKey, reference].map((v) => String(v || '').trim()).filter(Boolean);
       if (!cleanTicketId || keys.length === 0) {
@@ -1172,14 +1284,36 @@ async function startServer() {
         return;
       }
 
-      let updated = false;
+      const caller = await verifyCallerSession(req);
+      let existing: StoredPayAtSession | undefined;
       for (const k of keys) {
-        const existing = payAtSessionStatuses.get(k);
-        if (existing && !existing.ticketId) {
-          existing.ticketId = cleanTicketId;
-          existing.updatedAt = new Date().toISOString();
-          updated = true;
+        const found = payAtSessionStatuses.get(k);
+        if (found) {
+          existing = found;
+          break;
         }
+      }
+
+      if (!existing) {
+        res.status(404).json({ success: false, error: 'Payment session not found.' });
+        return;
+      }
+
+      const tokenValid = verifyAttachToken(
+        String(attachToken || ''),
+        existing.paymentKey || '',
+        existing.merchantReference
+      );
+      if (!caller?.isAdmin && !tokenValid) {
+        res.status(401).json({ success: false, error: 'Invalid or missing session attachment token.' });
+        return;
+      }
+
+      let updated = false;
+      if (!existing.ticketId) {
+        existing.ticketId = cleanTicketId;
+        existing.updatedAt = new Date().toISOString();
+        updated = true;
       }
       res.json({ success: true, updated });
     } catch (err: any) {
@@ -1474,14 +1608,16 @@ async function startServer() {
       }
 
       if (matchedTickets.size === 0 && merchantReference) {
-        const safeRef = merchantReference.replace(/[%_]/g, '');
-        const { data: byRef } = await supabaseServerClient
-          .from('tickets')
-          .select('id, data')
-          .filter('data->>payshapReference', 'ilike', `%${safeRef}%`)
-          .limit(5);
-        for (const row of byRef || []) {
-          matchedTickets.set(row.id, row.data);
+        const safeRef = merchantReference.replace(/[^a-zA-Z0-9_-]/g, '');
+        if (safeRef.length >= 6) {
+          const { data: byRef } = await supabaseServerClient
+            .from('tickets')
+            .select('id, data')
+            .filter('data->>payshapReference', 'ilike', `%${safeRef}%`)
+            .limit(5);
+          for (const row of byRef || []) {
+            matchedTickets.set(row.id, row.data);
+          }
         }
       }
 

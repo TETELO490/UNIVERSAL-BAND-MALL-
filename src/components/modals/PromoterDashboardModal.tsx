@@ -77,12 +77,7 @@ export const PromoterDashboardModal: React.FC = () => {
   const [pendingSyncCount, setPendingSyncCount] = useState<number>(() => getPendingSyncCount());
   const [isSyncing, setIsSyncing] = useState<boolean>(false);
 
-  const isViewingAdmin = Boolean(
-    isUserVerifiedAdminSession(currentUser) ||
-    (currentUser?.role || '').toLowerCase() === 'admin' ||
-    currentUser?.email === 'admin@universalband.co.za' ||
-    (typeof window !== 'undefined' && localStorage.getItem('ub_admin_session') === 'true')
-  );
+  const isViewingAdmin = isUserVerifiedAdminSession(currentUser);
 
   const handleClose = () => {
     setActiveModal(null);

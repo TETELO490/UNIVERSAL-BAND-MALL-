@@ -49,8 +49,7 @@ export const StoreManagerModal: React.FC = () => {
 
   const isUserLoggedIn = Boolean(
     firebaseUser ||
-    (currentUser?.isRegistered && currentUser?.id && currentUser?.id !== 'guest_user') ||
-    localStorage.getItem('ub_admin_session') === 'true'
+    (currentUser?.isRegistered && currentUser?.id && currentUser?.id !== 'guest_user')
   );
 
   const has5LocksPassed =

@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { pickRealContact } from '../../utils/nativePermissions';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
+import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 export const BuyTicketModal: React.FC = () => {
   const {
@@ -260,7 +260,7 @@ export const BuyTicketModal: React.FC = () => {
         } catch {
           data = {};
         }
-        if (!res.ok || !data?.success || !data?.paymentUrl) {
+        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(data?.paymentUrl)) {
           setError(
             data?.error ||
               (rawBody && !rawBody.trim().startsWith('<')
@@ -296,6 +296,7 @@ export const BuyTicketModal: React.FC = () => {
                 paymentKey,
                 reference: resolvedRef,
                 ticketId,
+                attachToken: data.attachToken,
               }),
             }).catch(() => {}),
             new Promise((resolve) => setTimeout(resolve, 1000)),

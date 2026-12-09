@@ -20,6 +20,7 @@ import {
   setCachedBackendUrl,
   getActiveBackendOrigin,
   isValidPublicBackendUrl,
+  isSafeHttpsPaymentUrl,
 } from '../utils/apiHelper';
 
 const isPayAtGoUrl = (url: string): boolean => {
@@ -312,9 +313,10 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setSuccessMsg(null);
     setTestCheckoutLink(null);
     try {
+      const authHeaders = await getAuthHeaders();
       const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
           amountInRands: 10,
           orderNumber: `UBTEST${Date.now().toString(36).toUpperCase()}`,
@@ -327,7 +329,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
         }),
       });
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data?.success || !data?.paymentUrl) {
+      if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(data?.paymentUrl)) {
         setErrorMsg(data?.error || 'Could not create test Pay@ payment link.');
         return;
       }
@@ -730,9 +732,22 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                     </button>
                   </div>
                 </div>
+                <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded-lg">
+                  <span className="text-gray-300">Fixie static proxy →</span>
+                  <div className="flex items-center gap-1.5">
+                    <code className="text-amber-300 font-bold">FIXIE_URL</code>
+                    <button
+                      type="button"
+                      onClick={() => handleCopy('sec-fixie', 'FIXIE_URL')}
+                      className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] cursor-pointer"
+                    >
+                      {copiedKey === 'sec-fixie' ? 'Copied' : 'Copy'}
+                    </button>
+                  </div>
+                </div>
               </div>
               <p className="text-[10px] text-gray-400">
-                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Also add <code className="text-[#FACC15]">FIXIE_URL</code> in server Secrets for Live Production.
+                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Never paste proxy credentials or private secrets into public database settings — keep <code className="text-amber-300">FIXIE_URL</code> strictly in server Secrets.
               </p>
             </div>
 

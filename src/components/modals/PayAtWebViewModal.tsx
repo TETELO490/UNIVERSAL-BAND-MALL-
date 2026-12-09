@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { isUserVerifiedAdminSession } from '../../utils/legacyCleanup';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
+import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 export interface PayAtWebViewModalProps {
   isOpen: boolean;
@@ -204,9 +204,11 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const safePaymentUrl = isSafeHttpsPaymentUrl(paymentUrl) ? paymentUrl : '';
+
   const handleContinueToGateway = () => {
-    if (!paymentUrl || typeof window === 'undefined') return;
-    window.location.assign(paymentUrl);
+    if (!safePaymentUrl || typeof window === 'undefined') return;
+    window.location.assign(safePaymentUrl);
   };
 
   const handleCheckStatus = async () => {
@@ -483,10 +485,10 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
             </p>
           </div>
 
-          {paymentUrl && (
+          {safePaymentUrl && (
             shouldUseHostedPayAtModal() ? (
               <a
-                href={paymentUrl}
+                href={safePaymentUrl}
                 target="_blank"
                 rel="noopener noreferrer"
                 className="w-full min-h-[52px] bg-[#FACC15] hover:bg-yellow-400 active:scale-[0.98] text-black font-black text-sm rounded-2xl flex items-center justify-center gap-2 transition shadow-xl shadow-yellow-400/20 cursor-pointer"
