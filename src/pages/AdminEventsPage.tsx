@@ -8,7 +8,6 @@ import {
   Trash2,
   CheckCircle2,
   AlertCircle,
-  Smartphone,
   ShieldCheck,
   Search,
   Clock,
@@ -17,7 +16,6 @@ import {
   Ticket as TicketIcon,
   Send,
 } from 'lucide-react';
-import { TymebankSmsModal } from '../components/modals/TymebankSmsModal';
 import { SendPayshapRequestModal } from '../components/modals/SendPayshapRequestModal';
 import { EventItem, Ticket } from '../types';
 import { isTicketWaitingPayment, isTicketPaid } from '../utils/ticketStatus';
@@ -34,7 +32,6 @@ export const AdminEventsPage: React.FC = () => {
     markPayshapRequestSent,
     navigateTo,
     tymebankPayshapNumber,
-    tymebankSmsLogs,
     setActiveModal,
   } = useApp();
 
@@ -52,7 +49,6 @@ export const AdminEventsPage: React.FC = () => {
     has5LocksPassed &&
     (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
 
-  const [isSmsModalOpen, setIsSmsModalOpen] = useState<boolean>(false);
   const [selectedPayshapTicket, setSelectedPayshapTicket] = useState<Ticket | null>(null);
   const [showEventModal, setShowEventModal] = useState<boolean>(false);
   const [editingTargetEvent, setEditingTargetEvent] = useState<EventItem | null>(null);
@@ -240,16 +236,6 @@ export const AdminEventsPage: React.FC = () => {
             <p className="text-xs text-gray-400">Events, ticket prices &amp; PayShap payments</p>
           </div>
         </div>
-
-        <button
-          type="button"
-          onClick={() => setIsSmsModalOpen(true)}
-          className="bg-emerald-950/80 hover:bg-emerald-900 border border-emerald-500/40 text-emerald-300 font-bold px-3 py-1.5 rounded-xl text-xs flex items-center gap-1.5 shadow transition cursor-pointer active:scale-95"
-          title="TymeBank SMS Reader"
-        >
-          <Smartphone className="w-3.5 h-3.5 text-emerald-400" />
-          <span>PayShap SMS</span>
-        </button>
       </div>
 
       {/* PayShap TymeBank Info Banner */}
@@ -261,7 +247,7 @@ export const AdminEventsPage: React.FC = () => {
         </div>
         <button
           type="button"
-          onClick={() => setIsSmsModalOpen(true)}
+          onClick={() => navigateTo('/admin/payshap-settings')}
           className="text-xs text-[#FACC15] hover:underline font-bold px-2 py-1 cursor-pointer"
         >
           Configure
@@ -436,7 +422,7 @@ export const AdminEventsPage: React.FC = () => {
                       <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                       <span>Confirmed Payments ({paidTickets.length})</span>
                     </span>
-                    <span className="text-[10px] text-emerald-400 font-bold">TymeBank SMS Verified</span>
+                    <span className="text-[10px] text-emerald-400 font-bold">Paid &amp; Verified</span>
                   </div>
 
                   {paidTickets.length === 0 ? (
@@ -674,12 +660,6 @@ export const AdminEventsPage: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* TYMEBANK SMS MODAL */}
-      <TymebankSmsModal
-        isOpen={isSmsModalOpen}
-        onClose={() => setIsSmsModalOpen(false)}
-      />
 
       {/* SEND PAYSHAP REQUEST MODAL */}
       <SendPayshapRequestModal

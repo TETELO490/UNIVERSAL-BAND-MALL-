@@ -1,7 +1,6 @@
 package com.universalband.mall;
 
 import android.content.Intent;
-import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Bundle;
 import android.webkit.WebResourceRequest;
@@ -15,8 +14,6 @@ import java.util.Map;
 import java.util.function.Consumer;
 
 public class MainActivity extends BridgeActivity {
-
-    public static final String ACTION_NOTIFICATION_NAVIGATE = "com.universalband.mall.NOTIFICATION_NAVIGATE";
 
     private ActivityResultLauncher<String[]> permissionLauncher;
     private Consumer<Map<String, Boolean>> pendingPermissionCallback;
@@ -112,33 +109,6 @@ public class MainActivity extends BridgeActivity {
                 }
             });
         }
-
-        handleAlarmNavigationIntent(getIntent());
-    }
-
-    @Override
-    protected void onNewIntent(Intent intent) {
-        super.onNewIntent(intent);
-        setIntent(intent);
-        handleAlarmNavigationIntent(intent);
-    }
-
-    private void handleAlarmNavigationIntent(Intent intent) {
-        if (intent == null) return;
-        String navigateTo = intent.getStringExtra("navigate_to");
-        if (navigateTo == null || navigateTo.trim().isEmpty()) return;
-
-        String cleanRoute = navigateTo.trim();
-        SharedPreferences prefs = getApplicationContext()
-            .getSharedPreferences(SmsPaymentReceiver.PREFS_NAME, MODE_PRIVATE);
-        prefs.edit().putString("pendingNavigateTo", cleanRoute).apply();
-
-        Intent navIntent = new Intent(ACTION_NOTIFICATION_NAVIGATE);
-        navIntent.setPackage(getPackageName());
-        navIntent.putExtra("navigate_to", cleanRoute);
-        sendBroadcast(navIntent);
-
-        intent.removeExtra("navigate_to");
     }
 
     public void launchPermissionsRequest(String[] permissions, Consumer<Map<String, Boolean>> callback) {

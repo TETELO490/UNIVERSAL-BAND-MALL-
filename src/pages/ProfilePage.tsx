@@ -38,7 +38,6 @@ import {
   ShoppingBag,
   RefreshCw,
   Fingerprint,
-  Volume2,
 } from 'lucide-react';
 
 export const ProfilePage: React.FC = () => {
@@ -278,15 +277,8 @@ export const ProfilePage: React.FC = () => {
             action: () => navigateTo('/admin/give-ticket'),
           },
           {
-            id: 'admin-buy-ticket-alarm',
-            title: 'Buy Ticket Alarm Song (Admin Only)',
-            icon: Volume2,
-            iconColor: 'text-[#FACC15]',
-            action: () => navigateTo('/admin/buy-ticket-alarm'),
-          },
-          {
             id: 'admin-live-payments',
-            title: 'Live Payments & SMS Confirmation',
+            title: 'Pending Payment Approvals',
             icon: Radio,
             iconColor: 'text-emerald-400',
             action: () => navigateTo('/admin/live-payments'),

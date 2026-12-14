@@ -34,7 +34,7 @@ import {
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 import { PayAtWebViewModal } from '../modals/PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -140,6 +140,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     orderPayload: any;
   } | null>(null);
   const payAtFinalizedRef = React.useRef<boolean>(false);
+  const payAtCreatedOrderRef = React.useRef<any>(null);
 
   // Delivery Location states
   const [isDetectingLocation, setIsDetectingLocation] = useState<boolean>(false);
@@ -465,11 +466,14 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           : undefined;
 
         try {
-          const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+          const res = await fetch(resolveApiUrl('/api/create-payment'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              amount: payRands,
               amountInRands: payRands,
+              userId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+              orderId: orderNumber,
               orderNumber,
               description: `Store Order (${storeName})`,
               customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
@@ -482,7 +486,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
             }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(data.paymentUrl)) {
+          const checkoutUrl = String(data?.checkout_url || data?.paymentUrl || '');
+          if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(checkoutUrl)) {
             throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
           }
 
@@ -503,7 +508,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 expiresAt: data.expiresAt,
                 totalRands: payRands,
                 mode: resolvedMode,
-                paymentUrl: data.paymentUrl,
+                paymentUrl: checkoutUrl,
                 orderPayload: {
                   ...orderPayload,
                   items,
@@ -513,17 +518,13 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
             );
           } catch {}
 
-          if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
-            window.location.assign(data.paymentUrl);
-            return;
-          }
-
           payAtFinalizedRef.current = false;
+          payAtCreatedOrderRef.current = null;
           setPayAtResult({
             orderDocId: resolvedRef,
             orderNumber: resolvedRef,
             totalRands: payRands,
-            paymentUrl: String(data.paymentUrl),
+            paymentUrl: checkoutUrl,
             paymentKey,
             sessionId: paymentKey,
             accountNumber: data.accountNumber,
@@ -1289,7 +1290,9 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
               <CreditCard className="w-4 h-4" />
               <span>
                 {isSubmitting
-                  ? 'Processing Order...'
+                  ? paymentMethod === 'PayAt'
+                    ? 'Creating secure payment...'
+                    : 'Processing Order...'
                   : !isStoreOnline
                   ? 'Sales Paused (Staff Phone Offline)'
                   : walletDeduction > 0 && externalAmount > 0
@@ -1367,18 +1370,31 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
               localStorage.removeItem('ub_pending_payat_order');
             } catch {}
             if (res.success && res.order) {
-              setPayAtResult(null);
-              onClose();
-              if (onOrderCreated) {
-                onOrderCreated(res.order);
-              }
+              payAtCreatedOrderRef.current = res.order;
             } else {
               payAtFinalizedRef.current = false;
               setErrorMessage(res.error || 'Payment verified, but order creation failed.');
               setPayAtResult(null);
             }
           }}
-          onClose={() => setPayAtResult(null)}
+          onViewTicket={() => {
+            const createdOrder = payAtCreatedOrderRef.current;
+            setPayAtResult(null);
+            onClose();
+            if (createdOrder && onOrderCreated) {
+              onOrderCreated(createdOrder);
+            }
+          }}
+          onClose={() => {
+            const createdOrder = payAtCreatedOrderRef.current;
+            setPayAtResult(null);
+            if (createdOrder) {
+              onClose();
+              if (onOrderCreated) {
+                onOrderCreated(createdOrder);
+              }
+            }
+          }}
         />
       )}
     </div>

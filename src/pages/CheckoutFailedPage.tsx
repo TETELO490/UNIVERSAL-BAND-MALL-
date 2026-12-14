@@ -47,10 +47,38 @@ export const CheckoutFailedPage: React.FC = () => {
       if (raw) pendingOrder = JSON.parse(raw);
     } catch {}
 
-    const resolvedRef = paramRef || pendingOrder?.orderNumber || '';
+    const resolvedRef = paramRef || search?.get('orderId') || pendingOrder?.orderNumber || '';
     const resolvedTicketId = paramTicketId || pendingOrder?.ticketId || (pendingOrder?.orderType === 'ticket' ? pendingOrder?.orderDocId : '') || '';
     const resolvedPaymentKey = paramPaymentKey || pendingOrder?.paymentKey || pendingOrder?.sessionId || '';
     const resolvedType = (paramType || pendingOrder?.orderType || 'ticket') as any;
+
+    const signalPayload = {
+      type: 'PAYAT_OVERLAY_RETURN',
+      intent: 'cancel',
+      orderNumber: resolvedRef,
+      ref: resolvedRef,
+      paymentKey: resolvedPaymentKey,
+      url: typeof window !== 'undefined' ? window.location.href : '',
+      ts: Date.now(),
+    };
+    try {
+      if (typeof BroadcastChannel !== 'undefined') {
+        const bc = new BroadcastChannel('ub_payat_channel');
+        bc.postMessage(signalPayload);
+        bc.close();
+      }
+    } catch {}
+    try {
+      localStorage.setItem('ub_payat_return_signal', JSON.stringify(signalPayload));
+      const activeRaw = localStorage.getItem('ub_payat_modal_active');
+      if (activeRaw) {
+        const parsedActive = JSON.parse(activeRaw);
+        const ageMs = Date.now() - Number(parsedActive?.ts || 0);
+        if (ageMs >= 0 && ageMs < 45 * 60 * 1000) {
+          window.close();
+        }
+      }
+    } catch {}
 
     setOrderRef(resolvedRef || resolvedTicketId);
     setReason(paramReason);

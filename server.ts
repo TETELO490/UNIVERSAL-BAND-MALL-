@@ -219,13 +219,24 @@ async function startServer() {
   const epayNetworksCache = new Map<string, { data: any[]; expiresAtMs: number }>();
 
   const getFixieProxyUrl = (): string => {
-    const raw = String(
-      process.env.FIXIE_URL ||
-        process.env.FIXIE_PROXY_URL ||
-        process.env.PAYAT_PROXY_URL ||
-        ''
-    ).trim();
+    const candidates = [
+      process.env.FIXIE_PROXY_URL,
+      process.env.FIXIE_URL,
+      process.env.PAYAT_PROXY_URL,
+    ];
+    const raw =
+      candidates
+        .map((v) => String(v || '').trim())
+        .find((v) => v.length > 0 && !/^MY_/i.test(v)) || '';
     if (!raw) return '';
+    if (/^socks/i.test(raw)) {
+      throw Object.assign(
+        new Error(
+          'Fixie SOCKS URL detected. Paste the HTTP Fixie URL (http://fixie:...@<host>.usefixie.com:80) into FIXIE_PROXY_URL instead of the socks5:// link.'
+        ),
+        { statusCode: 500, code: 'UNSUPPORTED_FIXIE_PROTOCOL' }
+      );
+    }
     const withScheme = /^https?:\/\//i.test(raw) ? raw : `http://${raw}`;
     try {
       const parsed = new URL(withScheme);
@@ -235,7 +246,9 @@ async function startServer() {
       return parsed.toString();
     } catch {
       throw Object.assign(
-        new Error('FIXIE_URL is invalid. Expected format: http://username:password@host:port'),
+        new Error(
+          'FIXIE_PROXY_URL is invalid. Expected format: http://username:password@host:port'
+        ),
         { statusCode: 500, code: 'INVALID_FIXIE_URL' }
       );
     }
@@ -249,7 +262,7 @@ async function startServer() {
       if (requireProxy) {
         throw Object.assign(
           new Error(
-            'FIXIE_URL is not configured in environment Secrets. Add your Fixie proxy URL so Pay@ Production requests route through your static Fixie IP.'
+            'FIXIE_PROXY_URL (or FIXIE_URL) is not configured in environment Secrets. Paste your http:// Fixie proxy URL so Pay@ Production requests route through your static Fixie IP.'
           ),
           { statusCode: 503, code: 'MISSING_FIXIE_PROXY' }
         );
@@ -302,6 +315,8 @@ async function startServer() {
     status: 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED' | 'PENDING' | 'OPEN';
     reference: string;
     merchantReference: string;
+    orderId?: string;
+    environment?: 'staging' | 'production';
     paymentKey?: string;
     sessionId?: string;
     accountNumber?: string;
@@ -470,42 +485,139 @@ async function startServer() {
     return clean;
   };
 
+  const cleanSecretEnv = (val: unknown): string => {
+    const stripInvisible = (s: string) =>
+      s.replace(/^[\s\u00A0\u200B-\u200D\uFEFF]+|[\s\u00A0\u200B-\u200D\uFEFF]+$/g, '');
+    const trimmed = stripInvisible(String(val || ''));
+    const unquoted = stripInvisible(
+      trimmed.replace(/^(['"`\u2018\u2019\u201C\u201D])([\s\S]*)\1$/, '$2')
+    );
+    return /^MY_/i.test(unquoted) ? '' : unquoted;
+  };
+
+  const describeSecretShape = (secret: string): string => {
+    const chars = Array.from(secret);
+    let alnum = 0;
+    let asciiSym = 0;
+    let whitespace = 0;
+    let nonAscii = 0;
+    for (const ch of chars) {
+      const code = ch.codePointAt(0) || 0;
+      if ((code >= 48 && code <= 57) || (code >= 65 && code <= 90) || (code >= 97 && code <= 122)) {
+        alnum++;
+      } else if (/\s/.test(ch)) {
+        whitespace++;
+      } else if (code >= 33 && code <= 126) {
+        asciiSym++;
+      } else {
+        nonAscii++;
+      }
+    }
+    const parts = [`${alnum} alnum`, `${asciiSym} sym`];
+    if (whitespace > 0) parts.push(`${whitespace} ws`);
+    if (nonAscii > 0) parts.push(`${nonAscii} non-ASCII`);
+    return parts.join(', ');
+  };
+
   const resolveOAuthCredentials = (isStaging: boolean, merchantIdFallback?: string) => {
     if (isStaging) {
-      const envSandboxId = String(process.env.PAYAT_SANDBOX_CLIENT_ID || '').trim();
-      const envSandboxSecret = String(process.env.PAYAT_SANDBOX_CLIENT_SECRET || '').trim();
+      const envSandboxId = cleanSecretEnv(process.env.PAYAT_SANDBOX_CLIENT_ID);
+      const envSandboxSecret = cleanSecretEnv(process.env.PAYAT_SANDBOX_CLIENT_SECRET);
       if (envSandboxId && envSandboxSecret) {
-        return { clientId: envSandboxId, clientSecret: envSandboxSecret };
+        return {
+          clientId: envSandboxId,
+          clientSecret: envSandboxSecret,
+          secretSource: 'PAYAT_SANDBOX_CLIENT_SECRET',
+          candidates: [{ clientId: envSandboxId, clientSecret: envSandboxSecret, source: 'PAYAT_SANDBOX_CLIENT_SECRET' }],
+          uriMatchesPlain: true,
+        };
       }
       const specSandbox = getSpecSandboxConfig();
       if (specSandbox.username && specSandbox.password) {
+        const cid = envSandboxId || specSandbox.username;
+        const csec = envSandboxSecret || specSandbox.password;
         return {
-          clientId: envSandboxId || specSandbox.username,
-          clientSecret: envSandboxSecret || specSandbox.password,
+          clientId: cid,
+          clientSecret: csec,
+          secretSource: 'OpenAPI Sandbox Default',
+          candidates: [{ clientId: cid, clientSecret: csec, source: 'OpenAPI Sandbox Default' }],
+          uriMatchesPlain: true,
         };
       }
-      return { clientId: envSandboxId, clientSecret: envSandboxSecret };
+      return {
+        clientId: envSandboxId,
+        clientSecret: envSandboxSecret,
+        secretSource: 'PAYAT_SANDBOX_CLIENT_SECRET',
+        candidates: envSandboxId && envSandboxSecret ? [{ clientId: envSandboxId, clientSecret: envSandboxSecret, source: 'PAYAT_SANDBOX_CLIENT_SECRET' }] : [],
+        uriMatchesPlain: true,
+      };
     }
 
-    const explicitClientSecret = String(process.env.PAYAT_CLIENT_SECRET || '').trim();
-    const rawFallbackKey = String(process.env.PAYAT_SECRET_KEY || '').trim();
-    let clientId = String(process.env.PAYAT_CLIENT_ID || '').trim();
-    let clientSecret = explicitClientSecret || rawFallbackKey;
+    const rawB64Secret = cleanSecretEnv(process.env.PAYAT_CLIENT_SECRET_B64);
+    let decodedB64Secret = '';
+    if (rawB64Secret) {
+      try {
+        decodedB64Secret = Buffer.from(rawB64Secret, 'base64').toString('utf8');
+      } catch {}
+    }
+    const rawUriSecret = cleanSecretEnv(process.env.PAYAT_CLIENT_SECRET_URI);
+    let decodedUriSecret = '';
+    if (rawUriSecret) {
+      try {
+        decodedUriSecret = decodeURIComponent(rawUriSecret);
+      } catch {}
+    }
+    const explicitClientSecret = cleanSecretEnv(process.env.PAYAT_CLIENT_SECRET);
+    const rawFallbackKey = cleanSecretEnv(process.env.PAYAT_SECRET_KEY);
+    let clientId = cleanSecretEnv(process.env.PAYAT_CLIENT_ID);
 
-    // Support combined "clientId:clientSecret" in PAYAT_SECRET_KEY
-    if (!explicitClientSecret && rawFallbackKey.includes(':')) {
+    let fallbackKeyId = clientId;
+    let fallbackKeySecret = rawFallbackKey;
+    if (rawFallbackKey.includes(':')) {
       const colonIdx = rawFallbackKey.indexOf(':');
-      if (!clientId) {
-        clientId = rawFallbackKey.slice(0, colonIdx).trim();
+      if (!fallbackKeyId) {
+        fallbackKeyId = rawFallbackKey.slice(0, colonIdx).trim();
       }
-      clientSecret = rawFallbackKey.slice(colonIdx + 1).trim();
+      fallbackKeySecret = rawFallbackKey.slice(colonIdx + 1).trim();
     }
 
     if (!clientId) {
       clientId = normalizePayAtMerchantId(process.env.PAYAT_MERCHANT_ID || merchantIdFallback);
     }
+    if (!fallbackKeyId) {
+      fallbackKeyId = clientId;
+    }
 
-    return { clientId, clientSecret };
+    const clientSecret = decodedB64Secret || decodedUriSecret || explicitClientSecret || fallbackKeySecret;
+    const secretSource = decodedB64Secret
+      ? 'PAYAT_CLIENT_SECRET_B64'
+      : decodedUriSecret
+      ? 'PAYAT_CLIENT_SECRET_URI'
+      : explicitClientSecret
+      ? 'PAYAT_CLIENT_SECRET'
+      : fallbackKeySecret
+      ? 'PAYAT_SECRET_KEY (fallback)'
+      : 'missing';
+
+    const candidates: Array<{ clientId: string; clientSecret: string; source: string }> = [];
+    const seen = new Set<string>();
+    const pushCandidate = (id: string, sec: string, source: string) => {
+      if (!id || !sec) return;
+      const key = `${id}\u0000${sec}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      candidates.push({ clientId: id, clientSecret: sec, source });
+    };
+
+    pushCandidate(clientId, decodedB64Secret, 'PAYAT_CLIENT_SECRET_B64');
+    pushCandidate(clientId, decodedUriSecret, 'PAYAT_CLIENT_SECRET_URI');
+    pushCandidate(clientId, explicitClientSecret, 'PAYAT_CLIENT_SECRET');
+    pushCandidate(fallbackKeyId, fallbackKeySecret, 'PAYAT_SECRET_KEY');
+
+    const uriMatchesPlain =
+      !decodedUriSecret || !explicitClientSecret || decodedUriSecret === explicitClientSecret;
+
+    return { clientId, clientSecret, secretSource, candidates, uriMatchesPlain };
   };
 
   const getEpayAccessToken = async (
@@ -527,7 +639,7 @@ async function startServer() {
       return cached.accessToken;
     }
 
-    const { clientId, clientSecret } = resolveOAuthCredentials(
+    const { clientId, clientSecret, secretSource, candidates, uriMatchesPlain } = resolveOAuthCredentials(
       envConfig.isStaging,
       merchantIdFallback || envConfig.publicSettings?.merchantId
     );
@@ -545,28 +657,161 @@ async function startServer() {
     const tokenUrl = new URL(envConfig.tokenUrl || `${envConfig.baseUrl}/oauth/v1/token`);
     tokenUrl.searchParams.set('grant_type', 'client_credentials');
     tokenUrl.searchParams.set('scope', envConfig.scope);
+    const formEndpoint = `${tokenUrl.origin}${tokenUrl.pathname}`;
 
-    const basicHeader = Buffer.from(`${clientId}:${clientSecret}`).toString('base64');
-    const tokenRes = await payAtFetch(
-      tokenUrl.toString(),
-      {
-        method: 'POST',
-        headers: {
-          Authorization: `Basic ${basicHeader}`,
-          Accept: 'application/json',
+    const rfc6749Encode = (val: string): string =>
+      encodeURIComponent(val).replace(/[!'()*]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`);
+
+    const parseTokenReply = async (res: Awaited<ReturnType<typeof payAtFetch>>) => {
+      const text = await res.text();
+      let json: any = {};
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {}
+      return { res, text, json };
+    };
+
+    const tryBasicQuery = async (id: string, secret: string, useRfc6749: boolean) => {
+      const encodedCreds = useRfc6749
+        ? `${rfc6749Encode(id)}:${rfc6749Encode(secret)}`
+        : `${id}:${secret}`;
+      const basicHeader = Buffer.from(encodedCreds, 'utf8').toString('base64');
+      const res = await payAtFetch(
+        tokenUrl.toString(),
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicHeader}`,
+            Accept: 'application/json',
+          },
         },
-      },
-      !envConfig.isStaging
-    );
+        !envConfig.isStaging
+      );
+      return parseTokenReply(res);
+    };
 
-    const rawText = await tokenRes.text();
+    const tryBasicFormBody = async (id: string, secret: string, useRfc6749: boolean) => {
+      const encodedCreds = useRfc6749
+        ? `${rfc6749Encode(id)}:${rfc6749Encode(secret)}`
+        : `${id}:${secret}`;
+      const basicHeader = Buffer.from(encodedCreds, 'utf8').toString('base64');
+      const formBody = new URLSearchParams({
+        grant_type: 'client_credentials',
+        scope: envConfig.scope,
+      }).toString();
+      const res = await payAtFetch(
+        formEndpoint,
+        {
+          method: 'POST',
+          headers: {
+            Authorization: `Basic ${basicHeader}`,
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: formBody,
+        },
+        !envConfig.isStaging
+      );
+      return parseTokenReply(res);
+    };
+
+    const tryFormCredentialsBody = async (id: string, secret: string) => {
+      const formBody = new URLSearchParams({
+        grant_type: 'client_credentials',
+        scope: envConfig.scope,
+        client_id: id,
+        client_secret: secret,
+      }).toString();
+      const res = await payAtFetch(
+        formEndpoint,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/x-www-form-urlencoded',
+            Accept: 'application/json',
+          },
+          body: formBody,
+        },
+        !envConfig.isStaging
+      );
+      return parseTokenReply(res);
+    };
+
+    const tryAllVariantsForCandidate = async (id: string, secret: string) => {
+      // 1. Primary: RFC 6749 URL-encoded Basic Auth + query params
+      let last = await tryBasicQuery(id, secret, true);
+      if (last.res.ok && last.json?.access_token) return last;
+
+      // 2. Raw Basic Auth + query params
+      if (last.res.status === 401) {
+        const rawQ = await tryBasicQuery(id, secret, false);
+        if (rawQ.res.ok && rawQ.json?.access_token) return rawQ;
+        last = rawQ;
+      }
+
+      // 3. RFC 6749 URL-encoded Basic Auth + form-urlencoded body
+      if (last.res.status === 401) {
+        const encForm = await tryBasicFormBody(id, secret, true);
+        if (encForm.res.ok && encForm.json?.access_token) return encForm;
+        last = encForm;
+      }
+
+      // 4. Raw Basic Auth + form-urlencoded body
+      if (last.res.status === 401) {
+        const rawForm = await tryBasicFormBody(id, secret, false);
+        if (rawForm.res.ok && rawForm.json?.access_token) return rawForm;
+        last = rawForm;
+      }
+
+      // 5. client_id & client_secret in form-urlencoded body
+      if (last.res.status === 401) {
+        const postBody = await tryFormCredentialsBody(id, secret);
+        if (postBody.res.ok && postBody.json?.access_token) return postBody;
+      }
+
+      // 6. Strip accidental pasted labels / outer quotes or escaped backslashes
+      if (last.res.status === 401) {
+        const cleanedId = id
+          .replace(/^(?:client[\s_-]*id|username)\s*[:=]\s*/i, '')
+          .replace(/^[`'\"\u2018\u2019\u201C\u201D]+|[`'\"\u2018\u2019\u201C\u201D]+$/g, '')
+          .trim();
+        const cleanedSecret = secret
+          .replace(/^(?:client[\s_-]*secret|secret|password)\s*[:=]\s*/i, '')
+          .replace(/^[`'\"\u2018\u2019\u201C\u201D]+|[`'\"\u2018\u2019\u201C\u201D]+$/g, '')
+          .replace(/[\r\n]+/g, '')
+          .replace(/\\([$`'"\\])/g, '$1')
+          .trim();
+        if ((cleanedId !== id || cleanedSecret !== secret) && cleanedId && cleanedSecret) {
+          const cleanRfc = await tryBasicQuery(cleanedId, cleanedSecret, true);
+          if (cleanRfc.res.ok && cleanRfc.json?.access_token) return cleanRfc;
+          const cleanRaw = await tryBasicQuery(cleanedId, cleanedSecret, false);
+          if (cleanRaw.res.ok && cleanRaw.json?.access_token) return cleanRaw;
+        }
+      }
+
+      return last;
+    };
+
+    let tokenRes: Awaited<ReturnType<typeof payAtFetch>> | null = null;
+    let rawText = '';
     let tokenJson: any = {};
-    try {
-      tokenJson = rawText ? JSON.parse(rawText) : {};
-    } catch {}
 
-    if (!tokenRes.ok || !tokenJson?.access_token) {
+    for (const candidate of candidates) {
+      const attempt = await tryAllVariantsForCandidate(candidate.clientId, candidate.clientSecret);
+      tokenRes = attempt.res;
+      rawText = attempt.text;
+      tokenJson = attempt.json;
+      if (tokenRes.ok && tokenJson?.access_token) {
+        break;
+      }
       if (tokenRes.status === 403 || /access denied|whitelisted/i.test(rawText)) {
+        break;
+      }
+    }
+
+    if (!tokenRes || !tokenRes.ok || !tokenJson?.access_token) {
+      const statusCode = tokenRes?.status || 401;
+      if (statusCode === 403 || /access denied|whitelisted/i.test(rawText)) {
         const ips = await getServerOutboundIps();
         const ipList = [ips.ipv4, ips.ipv6].filter(Boolean).join(' / ') || 'unknown';
         throw Object.assign(
@@ -586,18 +831,23 @@ async function startServer() {
         tokenJson?.detail ||
         tokenJson?.message ||
         tokenJson?.error ||
-        `OAuth token exchange failed (HTTP ${tokenRes.status})`;
+        `OAuth token exchange failed (HTTP ${statusCode})`;
 
       const isInvalidClient =
-        tokenRes.status === 401 || String(tokenJson?.error || '').toLowerCase() === 'invalid_client';
+        statusCode === 401 || String(tokenJson?.error || '').toLowerCase() === 'invalid_client';
+      const shapeSummary = describeSecretShape(clientSecret);
+      const uriSyncNote =
+        secretSource === 'PAYAT_CLIENT_SECRET_URI' && !uriMatchesPlain
+          ? '; differs from PAYAT_CLIENT_SECRET (tried both)'
+          : '';
       const friendlyDetail = isInvalidClient
-        ? `Pay@ OAuth rejected client "${clientId}" on ${envConfig.baseUrl} (${rawDetail}). Verify PAYAT_CLIENT_ID and PAYAT_SECRET_KEY${
-            envConfig.isStaging ? ' (or PAYAT_SANDBOX_CLIENT_ID / PAYAT_SANDBOX_CLIENT_SECRET for Staging)' : ''
-          } in .env.`
+        ? `Pay@ OAuth rejected client "${clientId}" on ${envConfig.baseUrl} (${rawDetail}). Reading ${clientSecret.length} chars (${shapeSummary}) from ${secretSource}${uriSyncNote}${
+            envConfig.isStaging ? ' or PAYAT_SANDBOX_CLIENT_ID / PAYAT_SANDBOX_CLIENT_SECRET for Staging' : ''
+          }.`
         : rawDetail;
 
       throw Object.assign(new Error(friendlyDetail), {
-        statusCode: tokenRes.status || 401,
+        statusCode,
         code: isInvalidClient ? 'OAUTH_INVALID_CLIENT' : 'OAUTH_TOKEN_ERROR',
       });
     }
@@ -726,7 +976,7 @@ async function startServer() {
 
       const modeParam = typeof req.query.mode === 'string' ? req.query.mode : undefined;
       const envConfig = await resolveEpayEnvironmentAsync(modeParam);
-      const { clientId, clientSecret } = resolveOAuthCredentials(
+      const { clientId, clientSecret, secretSource } = resolveOAuthCredentials(
         envConfig.isStaging,
         envConfig.publicSettings?.merchantId
       );
@@ -772,6 +1022,8 @@ async function startServer() {
           ),
           effectiveClientId: clientId || null,
           hasSecret: Boolean(clientSecret),
+          secretSource,
+          secretLength: clientSecret ? clientSecret.length : 0,
           hasWebhookSecret: Boolean(process.env.PAYAT_WEBHOOK_SECRET),
           hasFixieProxy: Boolean(getFixieProxyUrl()),
         },
@@ -839,7 +1091,10 @@ async function startServer() {
   const handleCreatePayAtGatewayCheckout = async (req: express.Request, res: express.Response) => {
     try {
       const {
+        amount,
         amountInRands,
+        userId,
+        orderId,
         orderNumber,
         merchantReference: bodyMerchantRef,
         ticketId,
@@ -858,7 +1113,7 @@ async function startServer() {
         cancelUrl,
       } = req.body || {};
 
-      const safeRands = Number(amountInRands);
+      const safeRands = Number(amountInRands ?? amount);
       if (!Number.isFinite(safeRands) || safeRands < 5 || safeRands > 100000) {
         res.status(400).json({
           success: false,
@@ -900,34 +1155,65 @@ async function startServer() {
           : rawTerminal;
 
       const amountInCents = Math.round(safeRands * 100);
-      const merchantReference = normalizeMerchantReference(bodyMerchantRef || orderNumber, ticketId);
+      const resolvedOrderId = String(orderId || orderNumber || bodyMerchantRef || '').trim();
+      const merchantReference = normalizeMerchantReference(
+        bodyMerchantRef || orderNumber || orderId,
+        ticketId
+      );
       const httpsOrigin = resolveHttpsOrigin(req);
 
-      const normalizeHttpsReturnUrl = (candidate: unknown, fallbackPath: string): string | undefined => {
+      const normalizeHttpsReturnUrl = (
+        candidate: unknown,
+        fallbackPath: string,
+        extraParams: Record<string, string>
+      ): string | undefined => {
         const raw = String(candidate || '').trim();
+        let targetUrl: URL | null = null;
         if (raw) {
           try {
             const parsed = new URL(raw);
             if (parsed.protocol === 'https:' && parsed.origin === httpsOrigin) {
-              return parsed.toString();
+              targetUrl = parsed;
             }
           } catch {}
         }
-        const built = `${httpsOrigin}${fallbackPath}`;
-        return /^https:\/\/.+$/i.test(built) ? built : undefined;
+        if (!targetUrl && /^https:\/\/.+$/i.test(httpsOrigin)) {
+          try {
+            targetUrl = new URL(`${httpsOrigin}${fallbackPath}`);
+          } catch {}
+        }
+        if (!targetUrl) return undefined;
+        for (const [k, v] of Object.entries(extraParams)) {
+          if (v && !targetUrl.searchParams.has(k)) {
+            targetUrl.searchParams.set(k, v);
+          }
+        }
+        return targetUrl.toString();
       };
 
+      const orderIdForUrl = resolvedOrderId || merchantReference;
       const resolvedSuccessUrl = normalizeHttpsReturnUrl(
         successUrl,
         `/checkout/success?ref=${encodeURIComponent(merchantReference)}&ticketId=${encodeURIComponent(
           String(ticketId || '')
-        )}&amount=${amountInCents}`
+        )}&amount=${amountInCents}`,
+        {
+          'payment-success': '1',
+          success: 'true',
+          orderId: orderIdForUrl,
+        }
       );
       const resolvedFailedUrl = normalizeHttpsReturnUrl(
         failureUrl || cancelUrl,
         `/checkout/failed?ref=${encodeURIComponent(merchantReference)}&ticketId=${encodeURIComponent(
           String(ticketId || '')
-        )}&amount=${amountInCents}`
+        )}&amount=${amountInCents}`,
+        {
+          'payment-cancelled': '1',
+          cancel: 'true',
+          cancelled: '1',
+          orderId: orderIdForUrl,
+        }
       );
 
       const cleanEmail = String(customerEmail || '').trim();
@@ -936,7 +1222,7 @@ async function startServer() {
       const cleanName = String(customerName || '').trim().slice(0, 50);
 
       // customerId is REQUIRED and must be unique per customer (never shared across different buyers)
-      const cleanCustomerId = String(bodyCustomerId || '').trim();
+      const cleanCustomerId = String(bodyCustomerId || userId || caller?.id || '').trim();
       const resolvedCustomerId =
         cleanCustomerId && cleanCustomerId !== 'guest_user'
           ? cleanCustomerId.slice(0, 100)
@@ -955,6 +1241,9 @@ async function startServer() {
       // Flat string metadata (max 10 entries, total <= 500 chars per CreatePaymentLink schema)
       const metadata: Record<string, string> = {};
       if (ticketId) metadata.ticketId = String(ticketId).slice(0, 64);
+      if (orderNumber || resolvedOrderId) {
+        metadata.orderId = String(resolvedOrderId || orderNumber).slice(0, 64);
+      }
       if (orderNumber) metadata.orderNumber = String(orderNumber).slice(0, 64);
       metadata.terminalId = terminalId.slice(0, 32);
 
@@ -1020,6 +1309,8 @@ async function startServer() {
         status: 'OPEN',
         reference: merchantReference,
         merchantReference,
+        orderId: resolvedOrderId || merchantReference,
+        environment: envConfig.isStaging ? 'staging' : 'production',
         paymentKey: paymentKey || undefined,
         sessionId: paymentKey || merchantReference,
         accountNumber,
@@ -1028,15 +1319,20 @@ async function startServer() {
         updatedAt: new Date().toISOString(),
       };
       payAtSessionStatuses.set(merchantReference, sessionEntry);
+      if (resolvedOrderId) {
+        payAtSessionStatuses.set(resolvedOrderId, sessionEntry);
+      }
       if (paymentKey) {
         payAtSessionStatuses.set(paymentKey, sessionEntry);
       }
 
       res.status(201).json({
         success: true,
+        orderId: resolvedOrderId || merchantReference,
         paymentKey,
         sessionId: paymentKey || merchantReference,
         attachToken,
+        checkout_url: paymentUrl,
         paymentUrl,
         checkoutUrl: paymentUrl,
         accountNumber,
@@ -1058,6 +1354,7 @@ async function startServer() {
     }
   };
 
+  app.post('/api/create-payment', handleCreatePayAtGatewayCheckout);
   app.post('/api/payat/create-checkout', handleCreatePayAtGatewayCheckout);
   app.post('/api/payat/create-payment', handleCreatePayAtGatewayCheckout);
 
@@ -1115,110 +1412,254 @@ async function startServer() {
     };
   };
 
+  const resolvePayAtPaymentStatus = async (
+    req: express.Request,
+    params: {
+      paymentKey?: unknown;
+      reference?: unknown;
+      sessionId?: unknown;
+      orderId?: unknown;
+      ticketId?: unknown;
+      mode?: unknown;
+    }
+  ) => {
+    const cleanOrderId = String(params.orderId || '').trim();
+    const cleanRef = String(params.reference || '').trim();
+    const cleanTicketId = String(params.ticketId || '').trim();
+    const lookupKeys = [
+      params.paymentKey,
+      params.sessionId,
+      cleanOrderId,
+      cleanRef,
+      cleanTicketId,
+    ]
+      .map((k) => String(k || '').trim())
+      .filter(Boolean);
+
+    let recorded: StoredPayAtSession | undefined;
+    for (const k of lookupKeys) {
+      recorded = payAtSessionStatuses.get(k);
+      if (recorded) break;
+    }
+
+    const resolvedPaymentKey = String(
+      params.paymentKey || params.sessionId || recorded?.paymentKey || ''
+    ).trim();
+
+    if (recorded && ['PAID', 'CANCELLED', 'EXPIRED'].includes(recorded.status)) {
+      return {
+        success: true,
+        orderId: recorded.orderId || cleanOrderId || recorded.merchantReference || recorded.reference,
+        verified: recorded.status === 'PAID',
+        paid: recorded.status === 'PAID',
+        failed: recorded.status !== 'PAID',
+        finalized: true,
+        status: recorded.status,
+        paymentKey: recorded.paymentKey,
+        reference: recorded.merchantReference || recorded.reference,
+        ticketId: recorded.ticketId || cleanTicketId || undefined,
+        transactionId: recorded.transactionId,
+        paymentMethod: recorded.paymentMethod,
+        networkName: recorded.networkName,
+        completedAt: recorded.completedAt,
+        lastFailedResult: recorded.lastFailedResult || null,
+      };
+    }
+
+    if (resolvedPaymentKey) {
+      const caller = await verifyCallerSession(req);
+      const requestedMode = caller?.isAdmin ? String(params.mode || '').trim() : undefined;
+      const recordedMode =
+        recorded?.environment === 'staging'
+          ? 'sandbox'
+          : recorded?.environment === 'production'
+          ? 'live'
+          : undefined;
+      const envConfig = await resolveEpayEnvironmentAsync(requestedMode || recordedMode);
+      try {
+        const apiRes = await epayFetch(
+          envConfig,
+          `/epay-api/payments/${encodeURIComponent(resolvedPaymentKey)}`,
+          { method: 'GET' }
+        );
+
+        if (apiRes.ok) {
+          const stateJson: any = await apiRes.json().catch(() => ({}));
+          const mapped = mapPaymentStateToResult(stateJson, cleanTicketId || recorded?.ticketId);
+          const effectiveOrderId =
+            cleanOrderId ||
+            recorded?.orderId ||
+            String(stateJson?.metadata?.orderId || '').trim() ||
+            mapped.reference ||
+            resolvedPaymentKey;
+
+          const entry: StoredPayAtSession = {
+            status: mapped.status,
+            reference: mapped.reference || resolvedPaymentKey,
+            merchantReference: mapped.reference || resolvedPaymentKey,
+            orderId: effectiveOrderId,
+            environment: envConfig.isStaging ? 'staging' : 'production',
+            paymentKey: mapped.paymentKey || resolvedPaymentKey,
+            sessionId: mapped.paymentKey || resolvedPaymentKey,
+            ticketId: mapped.ticketId,
+            transactionId: mapped.transactionId,
+            paymentMethod: mapped.paymentMethod,
+            networkName: mapped.networkName,
+            lastFailedResult: mapped.lastFailedResult,
+            completedAt: mapped.completedAt,
+            updatedAt: new Date().toISOString(),
+          };
+          if (entry.paymentKey) payAtSessionStatuses.set(entry.paymentKey, entry);
+          if (entry.merchantReference) payAtSessionStatuses.set(entry.merchantReference, entry);
+          if (entry.orderId) payAtSessionStatuses.set(entry.orderId, entry);
+
+          if (mapped.finalized) {
+            void persistPayAtWebhookToSupabase(mapped, stateJson).catch(() => {});
+          }
+
+          return {
+            success: true,
+            orderId: effectiveOrderId,
+            paid: mapped.verified,
+            ...mapped,
+          };
+        }
+      } catch (pollErr: any) {
+        console.warn('Pay@ E-Pay getPaymentState warning:', pollErr?.message);
+      }
+    }
+
+    if (recorded) {
+      return {
+        success: true,
+        orderId: recorded.orderId || cleanOrderId || recorded.merchantReference || recorded.reference,
+        verified: recorded.status === 'PAID',
+        paid: recorded.status === 'PAID',
+        failed: ['FAILED', 'CANCELLED', 'EXPIRED'].includes(recorded.status),
+        finalized: ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(recorded.status),
+        status: recorded.status,
+        paymentKey: recorded.paymentKey,
+        reference: recorded.merchantReference || recorded.reference,
+        ticketId: recorded.ticketId || cleanTicketId || undefined,
+        transactionId: recorded.transactionId,
+        networkName: recorded.networkName,
+        lastFailedResult: recorded.lastFailedResult || null,
+      };
+    }
+
+    // Fallback: inspect persisted webhook result in Supabase orders / tickets tables
+    const dbLookupKey = cleanOrderId || cleanRef || cleanTicketId;
+    if (dbLookupKey) {
+      try {
+        const { data: orderRow } = await supabaseServerClient
+          .from('orders')
+          .select('id, status, data')
+          .eq('id', dbLookupKey)
+          .maybeSingle();
+        if (orderRow) {
+          const rawOrderStatus = String(
+            orderRow.data?.paymentStatus || orderRow.data?.status || orderRow.status || ''
+          ).toUpperCase();
+          if (rawOrderStatus === 'PAID') {
+            return {
+              success: true,
+              orderId: dbLookupKey,
+              verified: true,
+              paid: true,
+              failed: false,
+              finalized: true,
+              status: 'PAID' as const,
+              paymentKey: orderRow.data?.payatPaymentKey || undefined,
+              reference: orderRow.data?.payatMerchantReference || dbLookupKey,
+              transactionId: orderRow.data?.payatTransactionId || undefined,
+              completedAt: orderRow.data?.paidAt || undefined,
+            };
+          }
+        }
+
+        const { data: ticketRow } = await supabaseServerClient
+          .from('tickets')
+          .select('id, data')
+          .eq('id', dbLookupKey)
+          .maybeSingle();
+        if (ticketRow?.data) {
+          const tPayStatus = String(ticketRow.data?.paymentStatus || '').toUpperCase();
+          if (tPayStatus === 'PAID' || tPayStatus === 'VERIFIED') {
+            return {
+              success: true,
+              orderId: dbLookupKey,
+              verified: true,
+              paid: true,
+              failed: false,
+              finalized: true,
+              status: 'PAID' as const,
+              paymentKey: ticketRow.data?.payatPaymentKey || undefined,
+              reference: ticketRow.data?.payatMerchantReference || dbLookupKey,
+              ticketId: ticketRow.id,
+              transactionId: ticketRow.data?.payatTransactionId || undefined,
+              completedAt: ticketRow.data?.paidAt || undefined,
+            };
+          }
+        }
+      } catch {}
+    }
+
+    return {
+      success: true,
+      orderId: cleanOrderId || cleanRef || resolvedPaymentKey || undefined,
+      verified: false,
+      paid: false,
+      failed: false,
+      finalized: false,
+      status: 'PENDING' as const,
+      paymentKey: resolvedPaymentKey || undefined,
+      reference: cleanRef || cleanOrderId || resolvedPaymentKey || undefined,
+      ticketId: cleanTicketId || undefined,
+    };
+  };
+
   // Pay@ E-Pay API: Poll Payment State (GET /epay-api/payments/{paymentKey})
   app.post('/api/payat/verify-payment', async (req, res) => {
     try {
-      const { paymentKey: bodyPaymentKey, reference, sessionId, ticketId, mode } = req.body || {};
-      const lookupKeys = [bodyPaymentKey, sessionId, reference]
-        .map((k) => String(k || '').trim())
-        .filter(Boolean);
-
-      let recorded: StoredPayAtSession | undefined;
-      for (const k of lookupKeys) {
-        recorded = payAtSessionStatuses.get(k);
-        if (recorded) break;
-      }
-
-      const resolvedPaymentKey = String(bodyPaymentKey || sessionId || recorded?.paymentKey || '').trim();
-
-      // If webhook already finalized this payment link, return immediately
-      if (recorded && ['PAID', 'CANCELLED', 'EXPIRED'].includes(recorded.status)) {
-        res.json({
-          success: true,
-          verified: recorded.status === 'PAID',
-          failed: recorded.status !== 'PAID',
-          finalized: true,
-          status: recorded.status,
-          paymentKey: recorded.paymentKey,
-          reference: recorded.merchantReference || recorded.reference,
-          ticketId: recorded.ticketId || ticketId,
-          transactionId: recorded.transactionId,
-          paymentMethod: recorded.paymentMethod,
-          networkName: recorded.networkName,
-          completedAt: recorded.completedAt,
-          lastFailedResult: recorded.lastFailedResult || null,
-        });
-        return;
-      }
-
-      if (resolvedPaymentKey) {
-        const caller = await verifyCallerSession(req);
-        const envConfig = await resolveEpayEnvironmentAsync(caller?.isAdmin ? mode : undefined);
-        try {
-          const apiRes = await epayFetch(
-            envConfig,
-            `/epay-api/payments/${encodeURIComponent(resolvedPaymentKey)}`,
-            { method: 'GET' }
-          );
-
-          if (apiRes.ok) {
-            const stateJson: any = await apiRes.json().catch(() => ({}));
-            const mapped = mapPaymentStateToResult(stateJson, ticketId || recorded?.ticketId);
-
-            const entry: StoredPayAtSession = {
-              status: mapped.status,
-              reference: mapped.reference || resolvedPaymentKey,
-              merchantReference: mapped.reference || resolvedPaymentKey,
-              paymentKey: mapped.paymentKey || resolvedPaymentKey,
-              sessionId: mapped.paymentKey || resolvedPaymentKey,
-              ticketId: mapped.ticketId,
-              transactionId: mapped.transactionId,
-              paymentMethod: mapped.paymentMethod,
-              networkName: mapped.networkName,
-              lastFailedResult: mapped.lastFailedResult,
-              completedAt: mapped.completedAt,
-              updatedAt: new Date().toISOString(),
-            };
-            if (entry.paymentKey) payAtSessionStatuses.set(entry.paymentKey, entry);
-            if (entry.merchantReference) payAtSessionStatuses.set(entry.merchantReference, entry);
-
-            res.json({ success: true, ...mapped });
-            return;
-          }
-        } catch (pollErr: any) {
-          console.warn('Pay@ E-Pay getPaymentState warning:', pollErr?.message);
-        }
-      }
-
-      if (recorded) {
-        res.json({
-          success: true,
-          verified: recorded.status === 'PAID',
-          failed: ['FAILED', 'CANCELLED', 'EXPIRED'].includes(recorded.status),
-          finalized: ['PAID', 'FAILED', 'CANCELLED', 'EXPIRED'].includes(recorded.status),
-          status: recorded.status,
-          paymentKey: recorded.paymentKey,
-          reference: recorded.merchantReference || recorded.reference,
-          ticketId: recorded.ticketId || ticketId,
-          transactionId: recorded.transactionId,
-          networkName: recorded.networkName,
-          lastFailedResult: recorded.lastFailedResult || null,
-        });
-        return;
-      }
-
-      res.json({
-        success: true,
-        verified: false,
-        failed: false,
-        finalized: false,
-        status: 'PENDING',
-        paymentKey: resolvedPaymentKey || undefined,
-        reference: reference || resolvedPaymentKey,
+      const { paymentKey, reference, sessionId, orderId, ticketId, mode } = req.body || {};
+      const result = await resolvePayAtPaymentStatus(req, {
+        paymentKey,
+        reference,
+        sessionId,
+        orderId,
         ticketId,
+        mode,
       });
+      res.json(result);
     } catch (err: any) {
       res.status(500).json({ success: false, error: err?.message || 'Verification failed.' });
+    }
+  });
+
+  // Embedded Checkout verification endpoint: GET /api/check-payment-status?orderId=xxx
+  app.get('/api/check-payment-status', async (req, res) => {
+    try {
+      const orderId = String(req.query?.orderId || '').trim();
+      const paymentKey = String(req.query?.paymentKey || req.query?.sessionId || '').trim();
+      const reference = String(req.query?.reference || req.query?.ref || '').trim();
+      const ticketId = String(req.query?.ticketId || '').trim();
+      const mode = String(req.query?.mode || '').trim();
+
+      if (!orderId && !paymentKey && !reference && !ticketId) {
+        res.status(400).json({ success: false, error: 'Missing orderId query parameter.' });
+        return;
+      }
+
+      const result = await resolvePayAtPaymentStatus(req, {
+        orderId: orderId || reference,
+        paymentKey,
+        reference: reference || orderId,
+        ticketId,
+        mode,
+      });
+      res.json(result);
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Status check failed.' });
     }
   });
 
@@ -1777,10 +2218,16 @@ async function startServer() {
       const existing = (paymentKey && payAtSessionStatuses.get(paymentKey)) ||
         (mapped.reference && payAtSessionStatuses.get(mapped.reference)) ||
         undefined;
+      const webhookOrderId =
+        existing?.orderId ||
+        String(payload?.metadata?.orderId || payload?.metadata?.orderNumber || '').trim() ||
+        undefined;
       const entry: StoredPayAtSession = {
         status: mapped.status,
         reference: mapped.reference || paymentKey,
         merchantReference: mapped.reference || paymentKey,
+        orderId: webhookOrderId,
+        environment: existing?.environment,
         paymentKey: paymentKey || undefined,
         sessionId: paymentKey || undefined,
         ticketId: mapped.ticketId || existing?.ticketId,
@@ -1793,6 +2240,7 @@ async function startServer() {
       };
       if (paymentKey) payAtSessionStatuses.set(paymentKey, entry);
       if (entry.merchantReference) payAtSessionStatuses.set(entry.merchantReference, entry);
+      if (entry.orderId) payAtSessionStatuses.set(entry.orderId, entry);
 
       // Persist payment status ('PAID' / 'paid' on verified success) to Supabase within 1.5s budget
       const dbSync = await Promise.race([

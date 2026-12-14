@@ -47,11 +47,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
     updateNewOrderSound,
     supportRingEnabled,
     setSupportRingEnabled,
-    smsPermissionActive,
-    lastPaymentAmount,
-    testPaymentAlarm,
     navigateTo,
-    setActiveModal,
   } = useApp();
 
   const isUserLoggedIn = Boolean(
@@ -177,7 +173,8 @@ export const AdminPayshapSettingsPage: React.FC = () => {
 
   const handleTestSound = async () => {
     setSoundErrorMsg(null);
-    await testPaymentAlarm(draftSound);
+    await unlockAdminAudio();
+    playNewOrderSound(draftSound);
   };
 
   const handleSaveSound = async () => {
@@ -187,9 +184,9 @@ export const AdminPayshapSettingsPage: React.FC = () => {
     try {
       await unlockAdminAudio();
       await updateNewOrderSound(draftSound);
-      setSoundSuccessMsg('Payment Alarm sound saved! It will ring continuously when a GoTyme / TymeBank payment SMS arrives.');
+      setSoundSuccessMsg('Notification sound saved for Support Chat and store orders.');
     } catch {
-      setSoundErrorMsg('Could not save Payment Alarm sound. Please try again.');
+      setSoundErrorMsg('Could not save notification sound. Please try again.');
     } finally {
       setSoundSaving(false);
     }
@@ -484,37 +481,17 @@ export const AdminPayshapSettingsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* PAYMENT APPROVAL & LIVE ALARMS SECTION */}
+      {/* MANUAL PAYMENT APPROVALS SECTION */}
       <div className="bg-[#1A1A1A] border border-emerald-500/30 rounded-2xl p-5 space-y-4 shadow-xl">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-white flex items-center gap-2">
               <ShieldCheck className="w-5 h-5 text-emerald-400" />
-              <span>Payment Approval &amp; Alarms</span>
+              <span>Pending Payment Approvals</span>
             </h2>
             <p className="text-xs text-gray-400 mt-0.5">
-              Background SMS alarm for GoTyme / TymeBank payments — manual admin approval only.
+              Review waiting PayShap transfers and approve customer tickets or orders manually.
             </p>
-          </div>
-          <span
-            className={`text-[10px] font-black px-2.5 py-1 rounded-full uppercase ${
-              smsPermissionActive
-                ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/40'
-                : 'bg-rose-500/20 text-rose-300 border border-rose-500/40'
-            }`}
-          >
-            {smsPermissionActive ? 'SMS ACTIVE' : 'SMS INACTIVE'}
-          </span>
-        </div>
-
-        <div className="bg-black/50 border border-white/10 rounded-xl p-3.5 space-y-2 text-xs">
-          <div className="flex items-center justify-between">
-            <span className="text-gray-400">SMS Alarm Listener:</span>
-            <span className="font-bold text-emerald-400">ALWAYS ON (Any Amount)</span>
-          </div>
-          <div className="flex items-center justify-between">
-            <span className="text-gray-400">Last Payment SMS Amount:</span>
-            <span className="font-mono text-[#FACC15]">{lastPaymentAmount || 'None yet'}</span>
           </div>
         </div>
 
@@ -523,21 +500,21 @@ export const AdminPayshapSettingsPage: React.FC = () => {
           onClick={() => navigateTo('/admin/live-payments')}
           className="w-full min-h-[48px] bg-emerald-600 hover:bg-emerald-500 active:scale-[0.99] text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 shadow-lg transition cursor-pointer"
         >
-          <Smartphone className="w-4 h-4" />
-          <span>OPEN PAYMENT APPROVAL</span>
+          <ShieldCheck className="w-4 h-4" />
+          <span>OPEN PAYMENT APPROVALS</span>
         </button>
       </div>
 
-      {/* PAYMENT ALARM SOUND & VOLUME SECTION */}
+      {/* SUPPORT & STORE NOTIFICATION SOUND SECTION */}
       <div className="bg-[#1A1A1A] border border-white/10 rounded-2xl p-5 space-y-4 shadow-xl">
         <div className="flex items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-extrabold text-white flex items-center gap-2">
               <Volume2 className="w-4 h-4 text-[#FACC15]" />
-              <span>Payment Alarm Sound &amp; Volume</span>
+              <span>Support &amp; Store Notification Sound</span>
             </h2>
             <p className="text-xs text-gray-400 mt-0.5">
-              Rings continuously when a GoTyme / TymeBank payment SMS arrives until stopped.
+              Plays when customers send Support Chat messages or store updates.
             </p>
           </div>
           <Music className="w-5 h-5 text-[#FACC15] shrink-0" />
@@ -546,7 +523,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
         <div className="bg-black/50 border border-[#FACC15]/30 rounded-xl p-3 flex items-center justify-between gap-2">
           <div className="min-w-0">
             <span className="text-[10px] font-bold uppercase tracking-wider text-gray-400 block">
-              Selected Alarm Sound
+              Selected Notification Sound
             </span>
             <span className="text-sm font-bold text-[#FACC15] truncate block">
               {activeSoundLabel}
@@ -558,7 +535,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
             className="min-h-[44px] px-3.5 py-2 bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs rounded-xl flex items-center gap-1.5 shrink-0 cursor-pointer"
           >
             <Play className="w-3.5 h-3.5 fill-black" />
-            <span>TEST ALARM</span>
+            <span>TEST SOUND</span>
           </button>
         </div>
 
@@ -698,8 +675,8 @@ export const AdminPayshapSettingsPage: React.FC = () => {
             </span>
             <span className="text-[11px] text-gray-400 block mt-0.5">
               {notifStatus === 'granted'
-                ? 'Active — device wakes/notifies on new tickets'
-                : 'Tap Enable so orders alert even when app is in background'}
+                ? 'Active — device notifies on support chat alerts'
+                : 'Tap Enable for background support chat notifications'}
             </span>
           </div>
           {notifStatus !== 'granted' ? (
@@ -736,7 +713,7 @@ export const AdminPayshapSettingsPage: React.FC = () => {
           className="w-full min-h-[48px] bg-[#FACC15] hover:bg-yellow-400 active:scale-[0.99] text-black font-black text-sm rounded-xl flex items-center justify-center gap-2 shadow-lg transition cursor-pointer disabled:opacity-50"
         >
           <Save className="w-4 h-4 stroke-[2.5]" />
-          <span>{soundSaving ? 'SAVING ALARM...' : 'SAVE PAYMENT ALARM'}</span>
+          <span>{soundSaving ? 'SAVING SOUND...' : 'SAVE SOUND'}</span>
         </button>
       </div>
 
@@ -783,22 +760,6 @@ export const AdminPayshapSettingsPage: React.FC = () => {
         </div>
       </div>
 
-      {/* Payment SMS Listener & Alert Log Shortcut */}
-      <div className="bg-[#141414] border border-white/10 rounded-2xl p-4 flex items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-bold text-white">GoTyme / TymeBank SMS Listener</p>
-          <p className="text-[11px] text-gray-400 mt-0.5">
-            Manage SMS permission and incoming bank payment SMS log
-          </p>
-        </div>
-        <button
-          type="button"
-          onClick={() => setActiveModal('admin-console')}
-          className="min-h-[44px] shrink-0 px-3.5 py-2 bg-white/10 hover:bg-white/15 text-white font-bold text-xs rounded-xl cursor-pointer transition"
-        >
-          Open Console
-        </button>
-      </div>
     </div>
   );
 };

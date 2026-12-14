@@ -34,7 +34,7 @@ import { isTicketPaid, isTicketWaitingPayment } from '../../utils/ticketStatus';
 import { doesUserPersonallyOwnTicket } from '../../utils/legacyCleanup';
 import { MealCustomizerModal } from './MealCustomizerModal';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal } from '../../utils/apiHelper';
+import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface EventFoodPreOrderModalProps {
   event: EventItem | null;
@@ -394,11 +394,14 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
           : undefined;
 
         try {
-          const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+          const res = await fetch(resolveApiUrl('/api/create-payment'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
+              amount: payRands,
               amountInRands: payRands,
+              userId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+              orderId: orderNumber,
               orderNumber,
               description: `Event Food Pre-Order (${storeName})`,
               customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
@@ -411,7 +414,8 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
             }),
           });
           const data = await res.json().catch(() => ({}));
-          if (!res.ok || !data.success || !data.paymentUrl) {
+          const checkoutUrl = String(data?.checkout_url || data?.paymentUrl || '');
+          if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(checkoutUrl)) {
             throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
           }
 
@@ -432,7 +436,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                 expiresAt: data.expiresAt,
                 totalRands: payRands,
                 mode: resolvedMode,
-                paymentUrl: data.paymentUrl,
+                paymentUrl: checkoutUrl,
                 eventId: event.id,
                 eventTitle: event.title,
                 eventDate: event.date,
@@ -450,17 +454,12 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
             );
           } catch {}
 
-          if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
-            window.location.assign(data.paymentUrl);
-            return;
-          }
-
           payAtOrderFinalizedRef.current = false;
           setPayAtResult({
             orderDocId: resolvedRef,
             orderNumber: resolvedRef,
             totalRands: payRands,
-            paymentUrl: String(data.paymentUrl),
+            paymentUrl: checkoutUrl,
             paymentKey,
             sessionId: paymentKey,
             accountNumber: data.accountNumber,
@@ -967,7 +966,9 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                     <CreditCard className="w-4 h-4" />
                     <span>
                       {isSubmitting
-                        ? 'Processing Pre-Order...'
+                        ? paymentMethod === 'PayAt'
+                          ? 'Creating secure payment...'
+                          : 'Processing Pre-Order...'
                         : walletDeduction > 0 && externalAmount > 0
                         ? `Pay R${totalAmount.toFixed(2)} (R${walletDeduction.toFixed(2)} Wallet + R${externalAmount.toFixed(2)} via ${paymentMethod})`
                         : `Pay R${totalAmount.toFixed(2)} for ${event.date}`}
@@ -1039,12 +1040,11 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
             try {
               localStorage.removeItem('ub_pending_payat_order');
             } catch {}
-            if (ok) {
-              setPayAtResult(null);
-            } else {
+            if (!ok) {
               payAtOrderFinalizedRef.current = false;
             }
           }}
+          onViewTicket={() => setPayAtResult(null)}
           onClose={() => setPayAtResult(null)}
         />
       )}

@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { ArrowLeft, Wallet, CreditCard, ExternalLink, ShieldCheck } from 'lucide-react';
 import { PayAtWebViewModal } from '../components/modals/PayAtWebViewModal';
 import { doc, getDoc, db } from '../supabase';
-import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
+import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
   const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
@@ -67,11 +67,14 @@ export const PayshapTopUpPage: React.FC = () => {
         ? `${originBase}/checkout/failed?type=wallet_topup&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
         : undefined;
 
-      const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+      const res = await fetch(resolveApiUrl('/api/create-payment'), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
+          amount: amt,
           amountInRands: amt,
+          userId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+          orderId: orderNumber,
           orderNumber,
           description: `Wristband Wallet Top-Up R${amt.toFixed(2)}`,
           customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
@@ -89,7 +92,8 @@ export const PayshapTopUpPage: React.FC = () => {
       });
 
       const data = await res.json().catch(() => ({}));
-      if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(data.paymentUrl)) {
+      const checkoutUrl = String(data?.checkout_url || data?.paymentUrl || '');
+      if (!res.ok || !data.success || !isSafeHttpsPaymentUrl(checkoutUrl)) {
         throw new Error(data?.error || `Pay@ E-Pay server returned HTTP ${res.status}`);
       }
 
@@ -110,24 +114,19 @@ export const PayshapTopUpPage: React.FC = () => {
             expiresAt: data.expiresAt,
             totalRands: amt,
             mode: resolvedMode,
-            paymentUrl: data.paymentUrl,
+            paymentUrl: checkoutUrl,
             attendeeName: cleanName,
             timestamp: Date.now(),
           })
         );
       } catch {}
 
-      if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
-        window.location.assign(data.paymentUrl);
-        return;
-      }
-
       topUpFinalizedRef.current = false;
       setPayAtResult({
         orderDocId: resolvedRef,
         orderNumber: resolvedRef,
         totalRands: amt,
-        paymentUrl: String(data.paymentUrl),
+        paymentUrl: checkoutUrl,
         paymentKey,
         sessionId: paymentKey,
         accountNumber: data.accountNumber,
@@ -269,7 +268,7 @@ export const PayshapTopUpPage: React.FC = () => {
         >
           <CreditCard className="w-4 h-4 stroke-[2.5]" />
           <span>
-            {loading ? 'Connecting to Pay@ E-Pay...' : `Pay R${parseFloat(topUpAmount) || 0} via Pay@ Gateway`}
+            {loading ? 'Creating secure payment...' : `Pay R${parseFloat(topUpAmount) || 0} via Pay@ Gateway`}
           </span>
           <ExternalLink className="w-3.5 h-3.5" />
         </button>

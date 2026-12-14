@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { pickRealContact } from '../../utils/nativePermissions';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 export const BuyTicketModal: React.FC = () => {
   const {
@@ -232,11 +232,14 @@ export const BuyTicketModal: React.FC = () => {
           ? `${originBase}/checkout/failed?ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
           : undefined;
 
-        const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+        const res = await fetch(resolveApiUrl('/api/create-payment'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            amount: totalCost,
             amountInRands: totalCost,
+            userId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+            orderId: orderNumber,
             orderNumber,
             description: `${liveEvent.title} (${selectedTierObj.name}) x${quantity}`,
             customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
@@ -260,7 +263,8 @@ export const BuyTicketModal: React.FC = () => {
         } catch {
           data = {};
         }
-        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(data?.paymentUrl)) {
+        const checkoutUrl = String(data?.checkout_url || data?.paymentUrl || '');
+        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(checkoutUrl)) {
           setError(
             data?.error ||
               (rawBody && !rawBody.trim().startsWith('<')
@@ -270,7 +274,7 @@ export const BuyTicketModal: React.FC = () => {
           return;
         }
 
-        const paymentUrl = String(data.paymentUrl);
+        const paymentUrl = checkoutUrl;
         const paymentKey = String(data.paymentKey || data.sessionId || '');
         const resolvedRef = String(data.merchantReference || data.reference || orderNumber);
         const resolvedMode: 'sandbox' | 'live' = data.environment === 'staging' ? 'sandbox' : 'live';
@@ -327,12 +331,7 @@ export const BuyTicketModal: React.FC = () => {
           );
         } catch {}
 
-        // Redirect standalone web browsers directly, while iframes and native APKs stay on PayAtWebViewModal
-        if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
-          window.location.assign(paymentUrl);
-          return;
-        }
-
+        // Keep user inside the embedded checkout modal instead of leaving the app
         setPayAtResult({
           orderDocId: ticketId || resolvedRef,
           ticketId,
@@ -754,7 +753,9 @@ export const BuyTicketModal: React.FC = () => {
               <CreditCard className="w-4 h-4 stroke-[2.5]" />
               <span>
                 {loading
-                  ? 'Initializing Pay@...'
+                  ? paymentMode === 'payat'
+                    ? 'Creating secure payment...'
+                    : 'Processing...'
                   : paymentMode === 'payat'
                   ? `Pay R${totalCost.toFixed(2)} with Pay@ Gateway`
                   : paymentMode === 'capitec'

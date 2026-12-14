@@ -717,7 +717,7 @@ export const AddEventModal: React.FC = () => {
                   onChange={(e) => setEventCode(e.target.value.replace(/\s+/g, '').toUpperCase())}
                   className="w-full bg-[#1A1A1A] text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-[#FACC15] font-mono font-bold uppercase"
                 />
-                <p className="text-[10px] text-gray-400 mt-0.5">Used for PayShap SMS reference (e.g. JAZZ20 Sipho GENERAL)</p>
+                <p className="text-[10px] text-gray-400 mt-0.5">Used for PayShap reference (e.g. JAZZ20 Sipho GENERAL)</p>
               </div>
 
               {/* General Price Input (Required) */}

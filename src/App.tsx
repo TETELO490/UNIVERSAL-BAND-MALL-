@@ -7,7 +7,6 @@ import { WelcomeBanner } from './components/WelcomeBanner';
 import { LoadingScreen } from './components/LoadingScreen';
 import { FloatingSupportButton } from './components/support/FloatingSupportButton';
 import { PermissionNeededNotice } from './components/PermissionNeededNotice';
-import { PaymentAlarmOverlay } from './components/PaymentAlarmOverlay';
 import { EmailVerificationScreen } from './components/EmailVerificationScreen';
 import { isAuthorizedAdminEmail } from './utils/cryptoHelper';
 import { hasUserConfiguredLock } from './utils/multiLockSecurity';
@@ -79,7 +78,6 @@ const AppLockPage = lazyWithRetry(() => import('./pages/AppLockPage').then(m => 
 const AdminEventsPage = lazyWithRetry(() => import('./pages/AdminEventsPage').then(m => ({ default: m.AdminEventsPage })));
 const AdminPayshapSettingsPage = lazyWithRetry(() => import('./pages/AdminPayshapSettingsPage').then(m => ({ default: m.AdminPayshapSettingsPage })));
 const AdminLivePaymentsPage = lazyWithRetry(() => import('./pages/AdminLivePaymentsPage').then(m => ({ default: m.AdminLivePaymentsPage })));
-const AdminBuyTicketAlarmPage = lazyWithRetry(() => import('./pages/AdminBuyTicketAlarmPage').then(m => ({ default: m.AdminBuyTicketAlarmPage })));
 const PayshapTopUpPage = lazyWithRetry(() => import('./pages/PayshapTopUpPage').then(m => ({ default: m.PayshapTopUpPage })));
 const AdminPayAtSettingsPage = lazyWithRetry(() => import('./pages/AdminPayAtSettingsPage').then(m => ({ default: m.AdminPayAtSettingsPage })));
 const AdminGiveTicketPage = lazyWithRetry(() => import('./pages/AdminGiveTicketPage').then(m => ({ default: m.AdminGiveTicketPage })));
@@ -160,6 +158,39 @@ const AppContent: React.FC = () => {
       active = false;
     };
   }, []);
+
+  const isNestedPayAtIframeReturn = React.useMemo(() => {
+    if (typeof window === 'undefined') return false;
+    let isSameOriginChild = false;
+    try {
+      isSameOriginChild =
+        window.parent !== window.self &&
+        window.parent.location.origin === window.location.origin;
+    } catch {
+      isSameOriginChild = false;
+    }
+    if (!isSameOriginChild) return false;
+    const hrefLower = window.location.href.toLowerCase();
+    return (
+      hrefLower.includes('payment-success') ||
+      hrefLower.includes('success=true') ||
+      hrefLower.includes('payment-cancelled') ||
+      hrefLower.includes('cancel=true') ||
+      hrefLower.includes('/checkout/success') ||
+      hrefLower.includes('/checkout/failed') ||
+      hrefLower.includes('/checkout/cancelled')
+    );
+  }, [currentRoute]);
+
+  React.useEffect(() => {
+    if (!isNestedPayAtIframeReturn || typeof window === 'undefined') return;
+    try {
+      window.parent.postMessage(
+        { type: 'PAYAT_IFRAME_RETURN', url: window.location.href },
+        window.location.origin
+      );
+    } catch {}
+  }, [isNestedPayAtIframeReturn]);
 
   const isUserLoggedIn = Boolean(
     firebaseUser ||
@@ -297,14 +328,29 @@ const AppContent: React.FC = () => {
     if (currentRoute === '/menu' || currentRoute === '/food') {
       return <FoodMenuPage />;
     }
-    if (currentRoute === '/checkout/success' || currentRoute.startsWith('/checkout/success?')) {
+    if (isNestedPayAtIframeReturn) {
+      return (
+        <div className="min-h-screen bg-white text-gray-800 flex flex-col items-center justify-center p-6 text-center space-y-3">
+          <div className="w-8 h-8 border-2 border-emerald-500/20 border-t-emerald-600 rounded-full animate-spin" />
+          <p className="text-sm font-bold">Completing payment verification...</p>
+        </div>
+      );
+    }
+    if (
+      currentRoute === '/checkout/success' ||
+      currentRoute.startsWith('/checkout/success?') ||
+      currentRoute === '/payment-success' ||
+      currentRoute.startsWith('/payment-success?')
+    ) {
       return <CheckoutSuccessPage />;
     }
     if (
       currentRoute === '/checkout/failed' ||
       currentRoute.startsWith('/checkout/failed?') ||
       currentRoute === '/checkout/cancelled' ||
-      currentRoute.startsWith('/checkout/cancelled?')
+      currentRoute.startsWith('/checkout/cancelled?') ||
+      currentRoute === '/payment-cancelled' ||
+      currentRoute.startsWith('/payment-cancelled?')
     ) {
       return <CheckoutFailedPage />;
     }
@@ -342,7 +388,6 @@ const AppContent: React.FC = () => {
     // 5. Block non-admins (including unauthenticated / normal users) from Admin URLs / deep links
     const isAdminSettingsDeepLink =
       currentRoute.startsWith('/admin') ||
-      currentRoute === '/buy-ticket-alarm' ||
       currentRoute === '/payshap-settings' ||
       currentRoute === '/live-payments' ||
       currentRoute === '/logo-settings' ||
@@ -429,18 +474,6 @@ const AppContent: React.FC = () => {
     if (currentRoute === '/admin/give-ticket') {
       return isAdmin ? (
         <AdminGiveTicketPage />
-      ) : (
-        <div className="p-8 text-center text-red-500 font-bold max-w-md mx-auto my-12 bg-red-500/10 border border-red-500/30 rounded-2xl">
-          Admin only
-        </div>
-      );
-    }
-    if (
-      currentRoute === '/admin/buy-ticket-alarm' ||
-      currentRoute === '/buy-ticket-alarm'
-    ) {
-      return isAdmin ? (
-        <AdminBuyTicketAlarmPage />
       ) : (
         <div className="p-8 text-center text-red-500 font-bold max-w-md mx-auto my-12 bg-red-500/10 border border-red-500/30 rounded-2xl">
           Admin only
@@ -616,9 +649,6 @@ const AppContent: React.FC = () => {
 
       {/* Real System Permission Denied Dialog + Open Settings */}
       <PermissionNeededNotice />
-
-      {/* Urgent Payment Alarm Overlay (loops until manually dismissed) */}
-      <PaymentAlarmOverlay />
     </div>
   );
 };

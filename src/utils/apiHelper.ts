@@ -82,6 +82,21 @@ export function getActiveBackendOrigin(): string {
   return FALLBACK_BACKEND_ORIGIN;
 }
 
+function isStaticOnlyHost(origin: string): boolean {
+  try {
+    const host = new URL(origin).hostname.toLowerCase();
+    return (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.ai.studio') ||
+      host.endsWith('.web.app') ||
+      host.endsWith('.firebaseapp.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function resolveApiUrl(path: string): string {
   const cleanPath = path.startsWith('/') ? path : `/${path}`;
   if (typeof window !== 'undefined') {
@@ -92,12 +107,14 @@ export function resolveApiUrl(path: string): string {
       !origin.startsWith('capacitor:') &&
       !origin.startsWith('file:')
     ) {
-      // Even on static web hosting (like .ai.studio), route /api/* to configured backend if present
-      const configured = isValidPublicBackendUrl(ENV_BACKEND_ORIGIN)
-        ? ENV_BACKEND_ORIGIN
-        : getCachedBackendUrl();
-      if (configured && configured !== origin) {
-        return `${configured}${cleanPath}`;
+      if (isValidPublicBackendUrl(ENV_BACKEND_ORIGIN) && ENV_BACKEND_ORIGIN !== origin) {
+        return `${ENV_BACKEND_ORIGIN}${cleanPath}`;
+      }
+      if (isStaticOnlyHost(origin)) {
+        const cached = getCachedBackendUrl();
+        if (cached && cached !== origin) {
+          return `${cached}${cleanPath}`;
+        }
       }
       return cleanPath;
     }

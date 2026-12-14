@@ -24,18 +24,15 @@ import {
   TrendingUp,
   AlertTriangle,
   Edit3,
-  Smartphone,
   Send,
   Clock,
   Headphones,
   MessageSquare,
   AlertCircle,
   ArrowLeft,
-  Volume2,
 } from 'lucide-react';
 import { TicketQrScannerModal } from './TicketQrScannerModal';
 import { VendorPosScannerModal } from './VendorPosScannerModal';
-import { TymebankSmsModal } from './TymebankSmsModal';
 import { SendPayshapRequestModal } from './SendPayshapRequestModal';
 import { maskPhoneNumber, normalizePhone } from '../../utils/attendanceService';
 import { getEventTicketStats, getTicketQuantity } from '../../utils/eventTicketLimit';
@@ -107,7 +104,6 @@ export const AdminConsoleModal: React.FC = () => {
   const [deletingEventId, setDeletingEventId] = useState<string | null>(null);
   const [isQrScannerOpen, setIsQrScannerOpen] = useState<boolean>(false);
   const [isVendorPosOpen, setIsVendorPosOpen] = useState<boolean>(false);
-  const [isSmsModalOpen, setIsSmsModalOpen] = useState<boolean>(false);
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [confirmGoLivePurge, setConfirmGoLivePurge] = useState<boolean>(false);
   const [isPurgingGoLive, setIsPurgingGoLive] = useState<boolean>(false);
@@ -385,20 +381,6 @@ export const AdminConsoleModal: React.FC = () => {
 
           <button
             type="button"
-            onClick={() => setIsSmsModalOpen(true)}
-            className="p-1.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 hover:border-emerald-400 text-center transition cursor-pointer flex flex-col items-center justify-center gap-0.5 group"
-            title="GoTyme / TymeBank SMS Payment Alerts"
-          >
-            <div className="w-6 h-6 rounded-lg bg-emerald-500 text-black flex items-center justify-center shrink-0">
-              <Smartphone className="w-3.5 h-3.5 stroke-[2.5]" />
-            </div>
-            <span className="text-[9px] font-black text-white group-hover:text-emerald-400 block truncate w-full">
-              PayShap SMS
-            </span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => {
               setActiveModal(null);
               navigateTo('/admin/payshap-settings');
@@ -462,23 +444,6 @@ export const AdminConsoleModal: React.FC = () => {
             </div>
             <span className="text-[9px] font-black text-white group-hover:text-[#C9A86A] block truncate w-full">
               Brand Logo
-            </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => {
-              setActiveModal(null);
-              navigateTo('/admin/buy-ticket-alarm');
-            }}
-            className="p-1.5 rounded-xl bg-amber-500/15 border border-amber-400/40 hover:border-amber-400 text-center transition cursor-pointer flex flex-col items-center justify-center gap-0.5 group"
-            title="Buy Ticket Alarm Song (Admin Only)"
-          >
-            <div className="w-6 h-6 rounded-lg bg-amber-400 text-black flex items-center justify-center shrink-0">
-              <Volume2 className="w-3.5 h-3.5 stroke-[2.5]" />
-            </div>
-            <span className="text-[9px] font-black text-white group-hover:text-amber-300 block truncate w-full">
-              Ticket Song
             </span>
           </button>
         </div>
@@ -1202,7 +1167,7 @@ export const AdminConsoleModal: React.FC = () => {
                           <CheckCircle2 className="w-3 h-3 text-emerald-400" />
                           <span>Confirmed Payments</span>
                         </span>
-                        <span className="text-emerald-400 font-bold text-[9px]">TymeBank SMS Verified</span>
+                        <span className="text-emerald-400 font-bold text-[9px]">Paid &amp; Verified</span>
                       </div>
 
                       {(() => {
@@ -1212,7 +1177,7 @@ export const AdminConsoleModal: React.FC = () => {
                         if (paidList.length === 0) {
                           return (
                             <div className="text-[10px] text-gray-500 italic bg-black/30 p-1.5 rounded-lg text-center">
-                              No confirmed PayShap SMS payments yet for this event.
+                              No confirmed PayShap payments yet for this event.
                             </div>
                           );
                         }
@@ -2652,12 +2617,6 @@ export const AdminConsoleModal: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* TymeBank PayShap SMS Auto-Confirmation Modal */}
-      <TymebankSmsModal
-        isOpen={isSmsModalOpen}
-        onClose={() => setIsSmsModalOpen(false)}
-      />
 
       {/* Manual PayShap Request Modal for WAITING FOR PAYMENT Tickets */}
       <SendPayshapRequestModal

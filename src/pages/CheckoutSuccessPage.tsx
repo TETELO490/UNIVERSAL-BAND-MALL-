@@ -61,6 +61,7 @@ export const CheckoutSuccessPage: React.FC = () => {
   const [paymentNetwork, setPaymentNetwork] = useState('');
   const [failedNotice, setFailedNotice] = useState<string | null>(null);
   const [pendingNotice, setPendingNotice] = useState<string | null>(null);
+  const [returnedToParentModal, setReturnedToParentModal] = useState<boolean>(false);
   const finalizedRef = useRef<boolean>(false);
 
   const verifyAndFinalizeCheckout = async (
@@ -154,6 +155,17 @@ export const CheckoutSuccessPage: React.FC = () => {
       verifiedTxId || resolvedPaymentKey || resolvedRef || effectiveTicketId
     }`;
 
+    const finalizedStorageKey = resolvedRef ? `ub_payat_finalized_${resolvedRef}` : '';
+    try {
+      if (finalizedStorageKey && localStorage.getItem(finalizedStorageKey) === '1') {
+        if (isMounted()) {
+          setPendingNotice(null);
+          setVerifying(false);
+        }
+        return;
+      }
+    } catch {}
+
     if (finalizedRef.current) {
       if (isMounted()) {
         setPendingNotice(null);
@@ -162,6 +174,9 @@ export const CheckoutSuccessPage: React.FC = () => {
       return;
     }
     finalizedRef.current = true;
+    try {
+      if (finalizedStorageKey) localStorage.setItem(finalizedStorageKey, '1');
+    } catch {}
 
     // 1. WALLET TOP-UP
     if (resolvedType === 'wallet_topup') {
@@ -442,7 +457,7 @@ export const CheckoutSuccessPage: React.FC = () => {
         } catch {}
 
         const resolvedType = (paramType || pendingOrder?.orderType || 'ticket') as CheckoutOrderType;
-        const resolvedRef = paramRef || pendingOrder?.orderNumber || '';
+        const resolvedRef = paramRef || search?.get('orderId') || pendingOrder?.orderNumber || '';
         const resolvedTicketId =
           resolvedType === 'ticket'
             ? paramTicketId || pendingOrder?.ticketId || pendingOrder?.orderDocId || ''
@@ -453,6 +468,45 @@ export const CheckoutSuccessPage: React.FC = () => {
           Number.isFinite(paramAmountCents) && paramAmountCents > 0
             ? paramAmountCents / 100
             : Number(pendingOrder?.totalRands || 0);
+
+        // Notify any open PayAtWebViewModal tab immediately via BroadcastChannel + localStorage
+        const signalPayload = {
+          type: 'PAYAT_OVERLAY_RETURN',
+          intent: 'success',
+          orderNumber: resolvedRef,
+          ref: resolvedRef,
+          paymentKey: resolvedPaymentKey,
+          url: typeof window !== 'undefined' ? window.location.href : '',
+          ts: Date.now(),
+        };
+        try {
+          if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('ub_payat_channel');
+            bc.postMessage(signalPayload);
+            bc.close();
+          }
+        } catch {}
+        try {
+          localStorage.setItem('ub_payat_return_signal', JSON.stringify(signalPayload));
+        } catch {}
+
+        // If the original checkout modal is open in another tab, let it finalize and try closing this return tab
+        let parentModalActive = false;
+        try {
+          const activeRaw = localStorage.getItem('ub_payat_modal_active');
+          if (activeRaw) {
+            const parsedActive = JSON.parse(activeRaw);
+            const ageMs = Date.now() - Number(parsedActive?.ts || 0);
+            const matchesOrder =
+              !resolvedRef ||
+              !parsedActive?.orderNumber ||
+              parsedActive.orderNumber === resolvedRef ||
+              parsedActive.orderDocId === resolvedRef;
+            if (ageMs >= 0 && ageMs < 45 * 60 * 1000 && matchesOrder) {
+              parentModalActive = true;
+            }
+          }
+        } catch {}
 
         if (active) {
           setOrderType(resolvedType);
@@ -468,6 +522,17 @@ export const CheckoutSuccessPage: React.FC = () => {
           else if (resolvedType === 'food_reservation') setEventTitle(pendingOrder?.reservationPayload?.storeName || 'Food Reservation');
           if (pendingOrder?.ticketTier) setTicketTier(pendingOrder.ticketTier);
           if (pendingOrder?.attendeeName) setAttendeeName(pendingOrder.attendeeName);
+        }
+
+        if (parentModalActive) {
+          if (active) {
+            setReturnedToParentModal(true);
+            setVerifying(false);
+          }
+          try {
+            window.close();
+          } catch {}
+          return;
         }
 
         await verifyAndFinalizeCheckout(
@@ -550,6 +615,36 @@ export const CheckoutSuccessPage: React.FC = () => {
       : orderType === 'store_order' || orderType === 'food_reservation'
       ? '/stores'
       : '/events';
+
+  if (returnedToParentModal) {
+    return (
+      <div className="min-h-[80vh] flex items-center justify-center p-4 pb-28">
+        <div className="w-full max-w-sm bg-[#161619] border border-emerald-500/40 rounded-3xl p-6 space-y-5 shadow-2xl text-center">
+          <div className="w-16 h-16 mx-auto rounded-2xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center">
+            <CheckCircle2 className="w-9 h-9" />
+          </div>
+          <div className="space-y-1.5">
+            <h1 className="text-xl font-black text-white">Payment Received</h1>
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Your checkout has been sent back to your open Universal Band window. You can close this tab or tap below to return.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              try {
+                window.close();
+              } catch {}
+              navigateTo(backFallbackRoute);
+            }}
+            className="w-full min-h-[46px] bg-emerald-600 hover:bg-emerald-700 text-white font-black text-sm rounded-2xl transition cursor-pointer"
+          >
+            Return to App
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (failedNotice) {
     return (

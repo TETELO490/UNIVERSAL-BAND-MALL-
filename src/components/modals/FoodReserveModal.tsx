@@ -22,7 +22,7 @@ import { doc, collection, setDoc, serverTimestamp, db } from '../../supabase';
 import confetti from 'canvas-confetti';
 import { resolveCustomerQrId } from '../../utils/customerQr';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, shouldUseHostedPayAtModal, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface FoodReserveModalProps {
   item: MenuItemDoc;
@@ -266,11 +266,14 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           ? `${originBase}/checkout/failed?type=food_reservation&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
           : undefined;
 
-        const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+        const res = await fetch(resolveApiUrl('/api/create-payment'), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
+            amount: totalPrice,
             amountInRands: totalPrice,
+            userId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+            orderId: orderNumber,
             orderNumber,
             description: `Food Reservation: ${quantity}x ${item.name} (${store.name})`,
             customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
@@ -283,7 +286,8 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           }),
         });
         const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(data?.paymentUrl)) {
+        const checkoutUrl = String(data?.checkout_url || data?.paymentUrl || '');
+        if (!res.ok || !data?.success || !isSafeHttpsPaymentUrl(checkoutUrl)) {
           throw new Error(data?.error || `Pay@ server returned HTTP ${res.status}`);
         }
 
@@ -304,7 +308,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
               expiresAt: data.expiresAt,
               totalRands: totalPrice,
               mode: resolvedMode,
-              paymentUrl: data.paymentUrl,
+              paymentUrl: checkoutUrl,
               reservationPayload,
               txPayload,
               timestamp: Date.now(),
@@ -312,17 +316,12 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           );
         } catch {}
 
-        if (!shouldUseHostedPayAtModal() && typeof window !== 'undefined') {
-          window.location.assign(data.paymentUrl);
-          return;
-        }
-
         payAtReserveFinalizedRef.current = false;
         setPayAtResult({
           orderDocId: resolvedRef,
           orderNumber: resolvedRef,
           totalRands: totalPrice,
-          paymentUrl: String(data.paymentUrl),
+          paymentUrl: checkoutUrl,
           paymentKey,
           sessionId: paymentKey,
           accountNumber: data.accountNumber,
@@ -879,7 +878,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
                   {isProcessingOrder ? (
                     <>
                       <RefreshCw className="w-4 h-4 animate-spin" />
-                      <span>{paymentMethod === 'payat' ? 'Connecting to Pay@ Gateway...' : 'Reserving Order...'}</span>
+                      <span>{paymentMethod === 'payat' ? 'Creating secure payment...' : 'Reserving Order...'}</span>
                     </>
                   ) : (
                     <>
@@ -927,8 +926,8 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
             try {
               localStorage.removeItem('ub_pending_payat_order');
             } catch {}
-            setPayAtResult(null);
           }}
+          onViewTicket={() => setPayAtResult(null)}
           onClose={() => setPayAtResult(null)}
         />
       )}

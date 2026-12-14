@@ -45,7 +45,7 @@ import {
   isSupabaseOAuthCallbackPending,
   setAdminSessionToken,
 } from '../supabase';
-import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, BuyTicketAlarmConfig, ActivePaymentAlarm, ActiveBuyTicketAlarm, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment } from '../types';
+import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment } from '../types';
 import { calculatePlatformFee, getPhoneLookupFeeSplit, MALL_FEES } from '../utils/mallFees';
 import { isAlcoholItem } from '../utils/ageHelper';
 import { isAuthorizedAdminEmail, addAuthorizedAdminEmail } from '../utils/cryptoHelper';
@@ -66,23 +66,11 @@ import {
   playTicketPaidSuccessSound,
   playSuccessChime,
   triggerBackgroundNotification,
-  startLoopingPaymentAlarm,
-  stopLoopingPaymentAlarm,
-  startAdminBackgroundKeepAlive,
-  stopAdminBackgroundKeepAlive,
 } from '../utils/audio';
 import {
   isTicketWaitingPayment,
   isTicketPaid,
   parsePriceNumber,
-  extractTymebankSmsDetails,
-  extractLivePaymentSmsDetails,
-  doesSmsMatchBankMessage,
-  extractReferenceByFormat,
-  findMatchingWaitingTicket,
-  isTopUpPayshapReference,
-  extractEventNameFromPayshapRef,
-  checkIsTymeBankPaymentAlertSms,
 } from '../utils/ticketStatus';
 import {
   INITIAL_EVENTS,
@@ -123,22 +111,6 @@ import {
   doesOrderMatchCustomerQr,
   normalizePhoneDigits,
 } from '../utils/customerQr';
-import {
-  checkSmsPermissionGranted,
-  ensureSmsPermission,
-  ensureNotificationsPermission,
-  readRealSmsInbox,
-  startNativeSmsListener,
-  configureBackgroundSmsConfirmation,
-  getBackgroundSmsState,
-  stopNativePaymentAlarm,
-  isNativePaymentAlarmActive,
-  configureNativePaymentAlarm,
-  triggerNativeTestAlarm,
-  consumePendingNotificationRoute,
-  subscribeNativePaymentAlarmEvents,
-  SmsInboxMessage,
-} from '../utils/nativePermissions';
 
 // Helper to strip undefined values before passing to Firestore setDoc
 const cleanForFirestore = <T extends Record<string, any>>(obj: T): Partial<T> => {
@@ -204,6 +176,7 @@ interface AppContextType {
     requireVerification?: boolean;
     requireSecurityVerification?: boolean;
     requireAdminSecurity?: boolean;
+    isAdmin?: boolean;
     pendingUser?: UserProfile;
     email?: string;
     fullName?: string;
@@ -239,7 +212,7 @@ interface AppContextType {
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }) => Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean }>;
+  }) => Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean; isAdmin?: boolean }>;
   setAuthRegistrationLock: (locked: boolean) => void;
   signOutUser: () => Promise<void>;
   deleteMyAccount: () => Promise<{ success: boolean; error?: string }>;
@@ -321,40 +294,10 @@ interface AppContextType {
   updateSupportedBanks: (banks: string[]) => Promise<void>;
   appBaseUrl: string;
   updateAppBaseUrl: (url: string) => Promise<void>;
-  processTymebankSms: (
-    smsText: string,
-    sender?: string
-  ) => { success: boolean; message: string; ticket?: Ticket; data?: any };
-  scanRealSmsInbox: (options?: { promptIfNeeded?: boolean; sinceMs?: number }) => Promise<{
-    granted: boolean;
-    scannedCount: number;
-    matchedCount: number;
-    results: { success: boolean; message: string; data?: any }[];
-  }>;
   tymebankPayshapNumber: string;
   updateTymebankPayshapNumber: (num: string) => Promise<void>;
-  paymentBankMessage: string;
-  paymentReferenceFormat: string;
-  lastPaymentSmsText: string;
-  lastPaymentSmsSender: string;
-  lastPaymentSmsAt: string;
-  lastPaymentAmount: string;
-  lastConfirmedReference: string;
-  smsPermissionActive: boolean;
-  updatePaymentConfirmationSettings: (params: {
-    bankMessage: string;
-    referenceFormat: string;
-  }) => Promise<void>;
-  requestAdminSmsPermissionPopup: () => Promise<boolean>;
   newOrderSound: NewOrderSoundConfig;
   updateNewOrderSound: (config: NewOrderSoundConfig) => Promise<void>;
-  buyTicketAlarm: BuyTicketAlarmConfig;
-  updateBuyTicketAlarm: (config: BuyTicketAlarmConfig) => Promise<void>;
-  activePaymentAlarm: ActivePaymentAlarm | null;
-  dismissPaymentAlarm: () => Promise<void>;
-  activeBuyTicketAlarm: ActiveBuyTicketAlarm | null;
-  dismissBuyTicketAlarm: () => void;
-  testPaymentAlarm: (overrideSound?: NewOrderSoundConfig) => Promise<void>;
   supportRingEnabled: boolean;
   setSupportRingEnabled: (enabled: boolean) => void;
   supportChats: SupportChat[];
@@ -389,8 +332,6 @@ interface AppContextType {
   ) => Promise<{ success: boolean; message?: string }>;
   notificationBanner: AppNotificationBanner | null;
   dismissNotificationBanner: () => void;
-  tymebankSmsLogs: { id: string; text: string; time: string; status: string }[];
-  clearTymebankSmsLogs: () => void;
   walletTopups: {
     id: string;
     userId: string;
@@ -571,6 +512,8 @@ interface AppContextType {
   markAsOnWay: (orderId: string) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   markAsDelivered: (orderId: string, proof?: any) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
 }
+
+export const BYPASS_FIVE_ADMIN_LOCKS = true;
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
 
@@ -816,45 +759,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [customAppIconUrl, customLogoUrl]);
 
-  // TymeBank PayShap Account ID / Cell Number & LIVE SMS Payment Confirmation Settings
+  // TymeBank PayShap Account ID / Cell Number & Sound Notification Settings
   const [tymebankPayshapNumber, setTymebankPayshapNumber] = useState<string>(() => {
     return localStorage.getItem('tymebank_payshap_number') || '';
   });
-  const [paymentBankMessage, setPaymentBankMessage] = useState<string>(() => {
-    return localStorage.getItem('ub_payment_bank_message') || 'TymeBank';
-  });
-  const [paymentReferenceFormat, setPaymentReferenceFormat] = useState<string>(() => {
-    return localStorage.getItem('ub_payment_reference_format') || 'UB-';
-  });
-  const [lastPaymentSmsText, setLastPaymentSmsText] = useState<string>(() => {
-    return localStorage.getItem('ub_last_payment_sms_text') || '';
-  });
-  const [lastPaymentSmsSender, setLastPaymentSmsSender] = useState<string>(() => {
-    return localStorage.getItem('ub_last_payment_sms_sender') || '';
-  });
-  const [lastPaymentSmsAt, setLastPaymentSmsAt] = useState<string>(() => {
-    return localStorage.getItem('ub_last_payment_sms_at') || '';
-  });
-  const [lastPaymentAmount, setLastPaymentAmount] = useState<string>(() => {
-    return localStorage.getItem('ub_last_payment_amount') || '';
-  });
-  const [lastConfirmedReference, setLastConfirmedReference] = useState<string>(() => {
-    return localStorage.getItem('ub_last_confirmed_reference') || '';
-  });
-  const [smsPermissionActive, setSmsPermissionActive] = useState<boolean>(() => {
-    return localStorage.getItem('tymebank_sms_permission') === 'true';
-  });
-  const [activePaymentAlarm, setActivePaymentAlarm] = useState<ActivePaymentAlarm | null>(null);
-
-  const paymentBankMessageRef = useRef<string>(paymentBankMessage);
-  useEffect(() => {
-    paymentBankMessageRef.current = paymentBankMessage;
-  }, [paymentBankMessage]);
-
-  const paymentReferenceFormatRef = useRef<string>(paymentReferenceFormat);
-  useEffect(() => {
-    paymentReferenceFormatRef.current = paymentReferenceFormat;
-  }, [paymentReferenceFormat]);
 
   const [newOrderSound, setNewOrderSound] = useState<NewOrderSoundConfig>(() => {
     try {
@@ -868,124 +776,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch {}
     return DEFAULT_NEW_ORDER_SOUND;
   });
-
-  const [buyTicketAlarm, setBuyTicketAlarm] = useState<BuyTicketAlarmConfig>(() => {
-    try {
-      const saved = localStorage.getItem('ub_buy_ticket_alarm');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (parsed && typeof parsed === 'object') {
-          return {
-            ...DEFAULT_NEW_ORDER_SOUND,
-            enabled: true,
-            ...parsed,
-          };
-        }
-      }
-    } catch {}
-    return {
-      ...DEFAULT_NEW_ORDER_SOUND,
-      enabled: true,
-    };
-  });
-  const buyTicketAlarmRef = useRef<BuyTicketAlarmConfig>(buyTicketAlarm);
-  useEffect(() => {
-    buyTicketAlarmRef.current = buyTicketAlarm;
-  }, [buyTicketAlarm]);
-
-  const [activeBuyTicketAlarm, setActiveBuyTicketAlarm] = useState<ActiveBuyTicketAlarm | null>(null);
-  const buyTicketAlarmTriggeredIdsRef = useRef<Set<string>>(new Set());
-  const dismissedWaitingAlarmIdsRef = useRef<Set<string>>(
-    (() => {
-      try {
-        const raw = localStorage.getItem('ub_dismissed_waiting_alarms');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) return new Set<string>(parsed);
-        }
-      } catch {}
-      return new Set<string>();
-    })()
-  );
-
-  const dismissBuyTicketAlarm = () => {
-    stopLoopingPaymentAlarm();
-    if (activeBuyTicketAlarm?.ticketId) {
-      dismissedWaitingAlarmIdsRef.current.add(activeBuyTicketAlarm.ticketId);
-      try {
-        localStorage.setItem(
-          'ub_dismissed_waiting_alarms',
-          JSON.stringify(Array.from(dismissedWaitingAlarmIdsRef.current).slice(-200))
-        );
-      } catch {}
-    }
-    setActiveBuyTicketAlarm(null);
-  };
-
-  // Keep admin background audio session & WakeLock alive so ticket alerts ring even when phone sleeps
-  useEffect(() => {
-    const activateKeepAlive = () => {
-      if (isAdminSessionActive()) {
-        void startAdminBackgroundKeepAlive();
-      } else {
-        stopAdminBackgroundKeepAlive();
-      }
-    };
-
-    const handleVisibility = () => {
-      if (document.visibilityState === 'visible' && isAdminSessionActive()) {
-        void startAdminBackgroundKeepAlive();
-      }
-    };
-
-    window.addEventListener('pointerdown', activateKeepAlive, { passive: true });
-    window.addEventListener('touchstart', activateKeepAlive, { passive: true });
-    window.addEventListener('click', activateKeepAlive, { passive: true });
-    document.addEventListener('visibilitychange', handleVisibility);
-
-    return () => {
-      window.removeEventListener('pointerdown', activateKeepAlive);
-      window.removeEventListener('touchstart', activateKeepAlive);
-      window.removeEventListener('click', activateKeepAlive);
-      document.removeEventListener('visibilitychange', handleVisibility);
-      stopAdminBackgroundKeepAlive();
-    };
-  }, []);
-
-  const updateBuyTicketAlarm = async (config: BuyTicketAlarmConfig) => {
-    const normalized: BuyTicketAlarmConfig = {
-      ...DEFAULT_NEW_ORDER_SOUND,
-      ...config,
-      enabled: config.enabled !== false,
-    };
-    setBuyTicketAlarm(normalized);
-    buyTicketAlarmRef.current = normalized;
-    try {
-      localStorage.setItem('ub_buy_ticket_alarm', JSON.stringify(normalized));
-    } catch {}
-    try {
-      const firestoreAlarm: BuyTicketAlarmConfig =
-        normalized.customDataUrl && normalized.customDataUrl.length > 700_000
-          ? {
-              mode: normalized.mode,
-              presetId: normalized.presetId,
-              customName: normalized.customName,
-              volume: normalized.volume,
-              enabled: normalized.enabled,
-            }
-          : normalized;
-      await setDoc(
-        doc(db, 'settings', 'buyTicketAlarm'),
-        {
-          ...cleanForFirestore(firestoreAlarm),
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-    } catch (e) {
-      console.warn('Could not persist Buy Ticket Alarm settings to Firestore:', e);
-    }
-  };
 
   const [notificationBanner, setNotificationBanner] = useState<AppNotificationBanner | null>(null);
   const dismissNotificationBanner = () => setNotificationBanner(null);
@@ -1040,117 +830,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cu = currentUserRef.current;
     return isUserVerifiedAdminSession(cu);
   };
-
-  const prevTicketMapRef = useRef<Map<string, Ticket>>(new Map());
-  const ticketsSnapshotInitializedRef = useRef<boolean>(false);
-  const notifiedTicketEventsRef = useRef<Set<string>>(new Set());
-
-  const triggerAdminBuyTicketAlarmIfEnabled = (ticket: Ticket, forceAlwaysRing = false) => {
-    if (!isAdminSessionActive()) return;
-
-    const cfg = buyTicketAlarmRef.current || DEFAULT_NEW_ORDER_SOUND;
-    if (!forceAlwaysRing && !cfg.enabled) return;
-
-    if (buyTicketAlarmTriggeredIdsRef.current.has(ticket.id)) return;
-    buyTicketAlarmTriggeredIdsRef.current.add(ticket.id);
-
-    const custName = ticket.attendeeName || ticket.customerName || 'Customer';
-    const tierLabel = ticket.ticketTier || ticket.tierName || 'General';
-    const eventTitle = ticket.eventTitle || ticket.eventName || 'Event';
-    const bankLabel = ticket.selectedBank ? ` • Bank: ${ticket.selectedBank}` : '';
-
-    setActiveBuyTicketAlarm({
-      id: `ticket_alarm_${ticket.id}_${Date.now()}`,
-      ticketId: ticket.id,
-      customer: `${custName}${bankLabel}`,
-      eventTitle,
-      tier: `${tierLabel} (WAITING FOR PAYMENT)`,
-      price: ticket.price || '',
-      timestamp: new Date().toISOString(),
-    });
-    startLoopingPaymentAlarm(cfg);
-    void triggerBackgroundNotification(
-      'PayShap Ticket — WAITING FOR PAYMENT',
-      `${custName} (${ticket.price || ''}${bankLabel}) is waiting for your payment request`,
-      `ticket-alarm-${ticket.id}`
-    );
-  };
-
-  const notifyTicketLifecycleEvent = (ticket: Ticket, kind: 'waiting' | 'paid') => {
-    const dedupeKey = `${kind}:${ticket.id}`;
-    if (notifiedTicketEventsRef.current.has(dedupeKey)) return;
-    notifiedTicketEventsRef.current.add(dedupeKey);
-
-    const custName = ticket.attendeeName || ticket.customerName || 'Customer';
-    const tierLabel = ticket.ticketTier || ticket.tierName || 'General';
-    const adminActive = isAdminSessionActive();
-    const cu = currentUserRef.current;
-    const cuPhone = normalizePhoneDigits(cu?.phone);
-    const tPhone = normalizePhoneDigits(ticket.attendeePhone || ticket.customerPhone);
-    const cuQr = resolveCustomerQrId(cu?.id, cu?.customerQrId);
-    const customerOwnsTicket = Boolean(
-      (cu?.id && cu.id !== 'guest_user' && (ticket.userId === cu.id || ticket.user_id === cu.id)) ||
-        (cuPhone && tPhone && cuPhone === tPhone) ||
-        (cuQr && ticket.customerQrId && ticket.customerQrId === cuQr)
-    );
-
-    if (kind === 'waiting') {
-      if (adminActive) {
-        const bankSuffix = ticket.selectedBank ? ` (${ticket.selectedBank})` : '';
-        const msg = `PayShap Waiting - ${custName}${bankSuffix} - ${tierLabel} - Waiting for Payment`;
-        // Always ring the looping alarm for PayShap waiting-for-payment tickets
-        triggerAdminBuyTicketAlarmIfEnabled(ticket, true);
-        setNotificationBanner({
-          id: `waiting_${ticket.id}_${Date.now()}`,
-          role: 'admin',
-          title: 'PayShap Payment Waiting',
-          message: msg,
-          variant: 'waiting',
-          ticketId: ticket.id,
-        });
-      }
-      return;
-    }
-
-    if (kind === 'paid') {
-      if (adminActive) {
-        const msg = `Payment Received - ${custName} - Ticket PAID ✅`;
-        triggerAdminBuyTicketAlarmIfEnabled(ticket, true);
-        void triggerBackgroundNotification('Ticket Payment Received', msg, `paid-admin-${ticket.id}`);
-        setNotificationBanner({
-          id: `paid_admin_${ticket.id}_${Date.now()}`,
-          role: 'admin',
-          title: 'Ticket Purchase Confirmed',
-          message: msg,
-          variant: 'paid',
-          ticketId: ticket.id,
-        });
-      } else if (customerOwnsTicket) {
-        const msg = 'Ticket Confirmed - PAID ✅';
-        playSuccessChime();
-        void triggerBackgroundNotification('Ticket Confirmed', `${msg} (${ticket.eventTitle})`, `paid-cust-${ticket.id}`);
-        setNotificationBanner({
-          id: `paid_cust_${ticket.id}_${Date.now()}`,
-          role: 'customer',
-          title: ticket.eventTitle || 'Universal Band Pass',
-          message: msg,
-          variant: 'paid',
-          ticketId: ticket.id,
-        });
-      }
-    }
-  };
-
-  const [tymebankSmsLogs, setTymebankSmsLogs] = useState<{ id: string; text: string; time: string; status: string }[]>(() => {
-    try {
-      const saved = localStorage.getItem('tymebank_sms_logs');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed)) return parsed;
-      }
-    } catch {}
-    return [];
-  });
 
   const [walletTopups, setWalletTopups] = useState<
     {
@@ -1294,125 +973,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const updatePaymentConfirmationSettings = async (params: {
-    bankMessage: string;
-    referenceFormat: string;
-  }) => {
-    const cleanBank = params.bankMessage.trim() || 'TymeBank';
-    const cleanRef = params.referenceFormat.trim() || 'UB-';
-    setPaymentBankMessage(cleanBank);
-    setPaymentReferenceFormat(cleanRef);
-    paymentBankMessageRef.current = cleanBank;
-    paymentReferenceFormatRef.current = cleanRef;
-    try {
-      localStorage.setItem('ub_payment_bank_message', cleanBank);
-      localStorage.setItem('ub_payment_reference_format', cleanRef);
-    } catch {}
-    try {
-      await setDoc(
-        doc(db, 'settings', 'payshap'),
-        {
-          paymentBankMessage: cleanBank,
-          paymentReferenceFormat: cleanRef,
-          updatedAt: new Date().toISOString(),
-        },
-        { merge: true }
-      );
-    } catch (e) {
-      console.warn('Could not persist Payment Confirmation settings to Firestore:', e);
-    }
-    if (Capacitor.isNativePlatform()) {
-      void configureBackgroundSmsConfirmation({
-        enabled: true,
-        isAdminDevice: isAdminSessionActive(),
-        bankMessage: cleanBank,
-        referenceFormat: cleanRef,
-        projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-        apiKey: firebaseConfig.apiKey,
-        refreshToken: (auth.currentUser as any)?.refreshToken || '',
-      });
-    }
-  };
-
-  const recordLivePaymentTelemetry = (params: {
-    smsText: string;
-    sender?: string;
-    amount?: string;
-    confirmedReference?: string;
-  }) => {
-    const cleanText = String(params.smsText || '').trim();
-    const cleanSender = String(params.sender || '').trim();
-    const cleanAmount = String(params.amount || '').trim();
-    const nowIso = new Date().toISOString();
-    const cleanRef = params.confirmedReference ? params.confirmedReference.trim() : '';
-
-    if (cleanText) {
-      setLastPaymentSmsText(cleanText);
-      setLastPaymentSmsSender(cleanSender);
-      setLastPaymentSmsAt(nowIso);
-      try {
-        localStorage.setItem('ub_last_payment_sms_text', cleanText);
-        localStorage.setItem('ub_last_payment_sms_sender', cleanSender);
-        localStorage.setItem('ub_last_payment_sms_at', nowIso);
-      } catch {}
-    }
-
-    if (cleanAmount) {
-      setLastPaymentAmount(cleanAmount);
-      try {
-        localStorage.setItem('ub_last_payment_amount', cleanAmount);
-      } catch {}
-    }
-
-    if (cleanRef) {
-      setLastConfirmedReference(cleanRef);
-      try {
-        localStorage.setItem('ub_last_confirmed_reference', cleanRef);
-      } catch {}
-    }
-
-    const payload: Record<string, any> = {
-      updatedAt: nowIso,
-    };
-    if (cleanText) {
-      payload.lastPaymentSmsText = cleanText;
-      payload.lastPaymentSmsSender = cleanSender;
-      payload.lastPaymentSmsAt = nowIso;
-    }
-    if (cleanAmount) {
-      payload.lastPaymentAmount = cleanAmount;
-    }
-    if (cleanRef) {
-      payload.lastConfirmedReference = cleanRef;
-    }
-
-    if (Object.keys(payload).length > 1) {
-      void setDoc(doc(db, 'settings', 'payshap'), payload, { merge: true }).catch(() => {});
-    }
-  };
-
-  const requestAdminSmsPermissionPopup = async (): Promise<boolean> => {
-    const res = await ensureSmsPermission();
-    setSmsPermissionActive(Boolean(res.granted));
-    if (Capacitor.isNativePlatform()) {
-      void ensureNotificationsPermission().catch(() => {});
-    }
-    if (res.granted && Capacitor.isNativePlatform()) {
-      void configureBackgroundSmsConfirmation({
-        enabled: true,
-        isAdminDevice: isAdminSessionActive(),
-        bankMessage: paymentBankMessageRef.current || 'TymeBank',
-        referenceFormat: paymentReferenceFormatRef.current || 'UB-',
-        projectId: firebaseConfig.projectId,
-        databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-        apiKey: firebaseConfig.apiKey,
-        refreshToken: (auth.currentUser as any)?.refreshToken || '',
-      });
-    }
-    return Boolean(res.granted);
-  };
-
   const updateNewOrderSound = async (config: NewOrderSoundConfig) => {
     const normalized: NewOrderSoundConfig = {
       ...DEFAULT_NEW_ORDER_SOUND,
@@ -1423,14 +983,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     try {
       localStorage.setItem('ub_new_order_sound', JSON.stringify(normalized));
     } catch {}
-    if (Capacitor.isNativePlatform()) {
-      void configureNativePaymentAlarm({
-        mode: normalized.mode,
-        presetId: normalized.presetId,
-        volume: normalized.volume ?? 1,
-        customDataUrl: normalized.customDataUrl,
-      });
-    }
     try {
       // Guard Firestore document size (<700KB for customDataUrl; full audio remains in localStorage)
       const firestoreSound: NewOrderSoundConfig =
@@ -1453,42 +1005,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (e) {
       console.warn('Could not persist New Order Sound to Firestore:', e);
     }
-  };
-
-  const dismissPaymentAlarm = async () => {
-    stopLoopingPaymentAlarm();
-    setActivePaymentAlarm(null);
-    if (Capacitor.isNativePlatform()) {
-      await stopNativePaymentAlarm();
-    }
-    try {
-      await setDoc(
-        doc(db, 'settings', 'payshap'),
-        { alarmActive: false, updatedAt: new Date().toISOString() },
-        { merge: true }
-      );
-    } catch {}
-  };
-
-  const testPaymentAlarm = async (overrideSound?: NewOrderSoundConfig) => {
-    const soundCfg = overrideSound || newOrderSoundRef.current;
-    playNewOrderSound(soundCfg);
-    if (Capacitor.isNativePlatform()) {
-      await configureNativePaymentAlarm({
-        mode: soundCfg.mode,
-        presetId: soundCfg.presetId,
-        volume: soundCfg.volume ?? 1,
-        customDataUrl: soundCfg.customDataUrl,
-      });
-      await triggerNativeTestAlarm({ volume: soundCfg.volume ?? 1 });
-    }
-  };
-
-  const clearTymebankSmsLogs = () => {
-    setTymebankSmsLogs([]);
-    try {
-      localStorage.removeItem('tymebank_sms_logs');
-    } catch {}
   };
 
   const submitPayshapTopUpRequest = async (amount: number, payshapReference: string) => {
@@ -1544,52 +1060,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               } catch {}
             }
           }
-          if (data && typeof data.paymentBankMessage === 'string' && data.paymentBankMessage.trim()) {
-            const cleanBank = data.paymentBankMessage.trim();
-            setPaymentBankMessage(cleanBank);
-            paymentBankMessageRef.current = cleanBank;
-            try {
-              localStorage.setItem('ub_payment_bank_message', cleanBank);
-            } catch {}
-          }
-          if (data && typeof data.paymentReferenceFormat === 'string' && data.paymentReferenceFormat.trim()) {
-            const cleanRefFmt = data.paymentReferenceFormat.trim();
-            setPaymentReferenceFormat(cleanRefFmt);
-            paymentReferenceFormatRef.current = cleanRefFmt;
-            try {
-              localStorage.setItem('ub_payment_reference_format', cleanRefFmt);
-            } catch {}
-          }
-          if (data && typeof data.lastPaymentSmsText === 'string' && data.lastPaymentSmsText.trim()) {
-            setLastPaymentSmsText(data.lastPaymentSmsText);
-            try {
-              localStorage.setItem('ub_last_payment_sms_text', data.lastPaymentSmsText);
-            } catch {}
-          }
-          if (data && typeof data.lastPaymentSmsSender === 'string') {
-            setLastPaymentSmsSender(data.lastPaymentSmsSender);
-            try {
-              localStorage.setItem('ub_last_payment_sms_sender', data.lastPaymentSmsSender);
-            } catch {}
-          }
-          if (data && typeof data.lastPaymentSmsAt === 'string') {
-            setLastPaymentSmsAt(data.lastPaymentSmsAt);
-            try {
-              localStorage.setItem('ub_last_payment_sms_at', data.lastPaymentSmsAt);
-            } catch {}
-          }
-          if (data && typeof data.lastPaymentAmount === 'string' && data.lastPaymentAmount.trim()) {
-            setLastPaymentAmount(data.lastPaymentAmount);
-            try {
-              localStorage.setItem('ub_last_payment_amount', data.lastPaymentAmount);
-            } catch {}
-          }
-          if (data && typeof data.lastConfirmedReference === 'string' && data.lastConfirmedReference.trim()) {
-            setLastConfirmedReference(data.lastConfirmedReference);
-            try {
-              localStorage.setItem('ub_last_confirmed_reference', data.lastConfirmedReference);
-            } catch {}
-          }
           if (data && data.newOrderSound && typeof data.newOrderSound === 'object') {
             setNewOrderSound((prev) => {
               const merged: NewOrderSoundConfig = {
@@ -1612,33 +1082,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
       }, () => {});
-      return () => unsub();
-    } catch {}
-  }, []);
-
-  useEffect(() => {
-    try {
-      const unsub = onSnapshot(
-        doc(db, 'settings', 'buyTicketAlarm'),
-        (snapshot) => {
-          if (snapshot.exists()) {
-            const data = snapshot.data();
-            setBuyTicketAlarm((prev) => {
-              const merged: BuyTicketAlarmConfig = {
-                ...DEFAULT_NEW_ORDER_SOUND,
-                enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
-                ...data,
-                customDataUrl: data.customDataUrl || prev.customDataUrl,
-              };
-              try {
-                localStorage.setItem('ub_buy_ticket_alarm', JSON.stringify(merged));
-              } catch {}
-              return merged;
-            });
-          }
-        },
-        () => {}
-      );
       return () => unsub();
     } catch {}
   }, []);
@@ -1923,8 +1366,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   // Wallet balance is synchronized with localStorage 'wallet_balance'
   // Wallet balance is synchronized with localStorage 'wallet_balance'
   const [currentUser, setCurrentUser] = useState<UserProfile>(() => {
-    // CRITICAL RULE 2: Admin session must NOT survive app exit, restart, or phone restart!
-    const locksPassed = typeof window !== 'undefined' && sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
+    // CRITICAL RULE 2: Admin session must NOT survive app exit, restart, or phone restart (unless 5-lock bypass is enabled).
+    const hasStoredAdminSession =
+      typeof window !== 'undefined' && localStorage.getItem('ub_admin_session') === 'true';
+    if (BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession && typeof window !== 'undefined') {
+      sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+    }
+    const locksPassed =
+      typeof window !== 'undefined' &&
+      (sessionStorage.getItem('ub_admin_5locks_passed') === 'true' ||
+        (BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession));
     if (!locksPassed && typeof window !== 'undefined') {
       localStorage.removeItem('ub_admin_session');
     }
@@ -2438,6 +1889,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           };
 
           if (userRole === 'Admin' || isEmailAdmin(cleanEmail)) {
+            if (BYPASS_FIVE_ADMIN_LOCKS) {
+              const adminProfile: UserProfile = {
+                ...gProfile,
+                role: 'Admin',
+                walletBalance: initialBal,
+                isRegistered: true,
+                emailVerified: true,
+              };
+              localStorage.setItem('ub_admin_session', 'true');
+              sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+              sessionStorage.setItem('ub_app_active', 'true');
+              if (cleanEmail) {
+                localStorage.setItem('ub_admin_email', cleanEmail);
+                localStorage.setItem(`ub_wallet_balance_${cleanEmail}`, String(initialBal));
+              }
+              localStorage.setItem('wallet_balance', String(initialBal));
+              adminSecurityPendingRef.current = false;
+              setPendingAdminAuthUser(null);
+              setCurrentUser(adminProfile);
+              localStorage.setItem('ub_user_profile', JSON.stringify(adminProfile));
+              localStorage.setItem('ub_has_registered', 'true');
+              setIsAdminSecurityModalOpen(false);
+              setWelcomeMessage(`Welcome back, ${adminProfile.name}!`);
+              setActiveModal('admin-console');
+              setCurrentRoute('/');
+              return;
+            }
             localStorage.removeItem('ub_admin_session');
             sessionStorage.removeItem('ub_admin_5locks_passed');
             if (cleanEmail) {
@@ -3038,7 +2516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       );
 
-      // 3. Tickets listener (also drives Admin New-Order alerts and PAID auto-confirmation banners)
+      // 3. Tickets listener
       const ticketsRef = collection(db, 'tickets');
       unsubscribeTickets = onSnapshot(
         ticketsRef,
@@ -3051,40 +2529,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             }
           });
 
-          const nextMap = new Map<string, Ticket>();
-          for (const t of loadedTickets) {
-            nextMap.set(t.id, t);
-          }
-
-          if (!ticketsSnapshotInitializedRef.current) {
-            let newestUndismissedWaiting: Ticket | null = null;
-            for (const t of loadedTickets) {
-              if (isTicketWaitingPayment(t)) {
-                notifiedTicketEventsRef.current.add(`waiting:${t.id}`);
-                if (!dismissedWaitingAlarmIdsRef.current.has(t.id)) {
-                  newestUndismissedWaiting = t;
-                }
-              }
-              if (isTicketPaid(t)) {
-                notifiedTicketEventsRef.current.add(`paid:${t.id}`);
-              }
-            }
-            ticketsSnapshotInitializedRef.current = true;
-            if (newestUndismissedWaiting && isAdminSessionActive()) {
-              triggerAdminBuyTicketAlarmIfEnabled(newestUndismissedWaiting, true);
-            }
-          } else {
-            for (const t of loadedTickets) {
-              const prevT = prevTicketMapRef.current.get(t.id);
-              if (!prevT && isTicketWaitingPayment(t)) {
-                notifyTicketLifecycleEvent(t, 'waiting');
-              } else if (isTicketPaid(t) && (!prevT || isTicketWaitingPayment(prevT))) {
-                notifyTicketLifecycleEvent(t, 'paid');
-              }
-            }
-          }
-
-          prevTicketMapRef.current = nextMap;
           setTickets(loadedTickets);
           try {
             localStorage.setItem('ub_user_tickets', JSON.stringify(loadedTickets));
@@ -3595,7 +3039,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     setTickets((prev) => [newTicket, ...prev]);
-    notifyTicketLifecycleEvent(newTicket, 'waiting');
 
     return {
       success: true,
@@ -3670,7 +3113,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setTickets(nextTickets);
 
     if (updatedTicket && isTicketPaid(updatedTicket)) {
-      notifyTicketLifecycleEvent(updatedTicket, 'paid');
 
       // Payment just got approved -> sync event's ticketsSold strictly from approved PAID tickets
       const targetEventId = (updatedTicket as Ticket).eventId;
@@ -4001,10 +3443,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     mallOrdersRef.current = mallOrders;
   }, [mallOrders]);
 
-  const markMallOrderPaidFromSms = async (
+  const markMallOrderPaidManually = async (
     order: MallOrder,
     refText: string,
-    smsText: string
+    noteText: string
   ): Promise<MallOrder> => {
     const nowIso = new Date().toISOString();
     const updatedOrder: MallOrder = {
@@ -4013,7 +3455,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       paymentStatus: 'PAID',
       paidAt: order.paidAt || nowIso,
       payshapReference: refText,
-      verifiedSmsText: smsText,
+      verifiedSmsText: noteText,
     };
 
     setMallOrders((prev) => {
@@ -4033,11 +3475,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (isAdminSessionActive()) {
       const msg = `Payment Received - ${order.customerName} (${refText}) - Order PAID ✅`;
       playTicketPaidSuccessSound();
-      void triggerBackgroundNotification('Order Payment Confirmed', msg, `paid-order-${order.id}`);
       setNotificationBanner({
         id: `paid_order_${order.id}_${Date.now()}`,
         role: 'admin',
-        title: 'Live Payment Confirmed',
+        title: 'Payment Confirmed',
         message: msg,
         variant: 'paid',
       });
@@ -4057,17 +3498,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       targetTicket?.payshapReference ||
       targetTicket?.bandCode ||
       ticketId;
-    const smsText = lastPaymentSmsText || 'MANUAL ADMIN CONFIRMATION AFTER SMS CHECK';
-    const ok = await updateTicketPaymentStatus(ticketId, 'PAID', refText, smsText);
-    if (ok) {
-      recordLivePaymentTelemetry({
-        smsText: lastPaymentSmsText,
-        sender: lastPaymentSmsSender,
-        amount: lastPaymentAmount,
-        confirmedReference: refText,
-      });
-    }
-    return ok;
+    return updateTicketPaymentStatus(ticketId, 'PAID', refText, 'MANUAL ADMIN APPROVAL');
   };
 
   const adminApproveTicketPayment = async (
@@ -4115,8 +3546,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     if (updatedTicket) {
-      notifyTicketLifecycleEvent(updatedTicket, 'paid');
-
       const targetEventId = (updatedTicket as Ticket).eventId;
       if (targetEventId) {
         const newPaidSoldCount = nextTickets
@@ -4137,10 +3566,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ticketsSold: newPaidSoldCount,
         }).catch(() => {});
       }
-    }
-
-    if (activePaymentAlarm) {
-      void dismissPaymentAlarm();
     }
 
     playTicketPaidSuccessSound();
@@ -4334,516 +3759,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const confirmMallOrderPaymentManually = async (orderId: string): Promise<boolean> => {
     const order = mallOrdersRef.current.find((o) => o.id === orderId);
     if (!order) return false;
-    await markMallOrderPaidFromSms(
+    await markMallOrderPaidManually(
       order,
       order.payshapReference || order.collectionCode || order.orderNumber,
-      lastPaymentSmsText || 'MANUAL ADMIN CONFIRMATION AFTER SMS CHECK'
+      'MANUAL ADMIN APPROVAL'
     );
     return true;
   };
-
-  /**
-   * AUTOMATED MESSAGE DETECTION & MANUAL BACKUP APPROVAL:
-   * 1. The app looks for the payment confirmation message (TymeBank/PayShap) on its own.
-   *    If a matching waiting ticket is found, it automatically marks it PAID ✅.
-   * 2. If no ticket matches automatically, or as backup, the admin can approve the ticket manually.
-   */
-  const processTymebankSms = (
-    smsText: string,
-    sender: string = 'TYMEBANK'
-  ): { success: boolean; message: string; ticket?: Ticket; data?: any } => {
-    const parsed = checkIsTymeBankPaymentAlertSms(smsText, sender);
-    if (!parsed.isPayment) {
-      return {
-        success: false,
-        message: 'Ignored SMS: not a recognized TymeBank payment alert.',
-      };
-    }
-
-    const nowMs = Date.now();
-    recordLivePaymentTelemetry({
-      smsText: parsed.rawText,
-      sender: parsed.senderName || sender,
-      amount: parsed.amount,
-      confirmedReference: parsed.reference,
-    });
-
-    // Requirement: The app looks for the message on its own and auto-approves matching waiting tickets!
-    const matchedTicket = findMatchingWaitingTicket(ticketsRef.current, {
-      paidAmount: parsed.numericAmount,
-      senderName: parsed.senderName,
-      reference: parsed.reference || '',
-    });
-
-    if (matchedTicket) {
-      const refToSave =
-        parsed.reference ||
-        matchedTicket.payshapReference ||
-        matchedTicket.bandCode;
-
-      void updateTicketPaymentStatus(
-        matchedTicket.id,
-        'PAID',
-        refToSave,
-        parsed.rawText
-      );
-
-      playTicketPaidSuccessSound();
-      void triggerBackgroundNotification(
-        'Payment Approved Automatically ✅',
-        `${parsed.amount} received via ${parsed.gateway || 'PayShap'} for ${matchedTicket.attendeeName || matchedTicket.customerName} (${matchedTicket.eventTitle}). Ticket is now ACTIVE!`,
-        `auto-paid-${matchedTicket.id}`
-      );
-
-      setNotificationBanner({
-        id: `auto_paid_${matchedTicket.id}_${nowMs}`,
-        role: 'admin',
-        title: 'Payment Auto-Approved ✅',
-        message: `${parsed.amount} received via ${parsed.gateway || 'PayShap'} — Ticket #${matchedTicket.bandCode || matchedTicket.id} is marked PAID!`,
-        variant: 'paid',
-      });
-
-      const logMsg = `AUTO-APPROVED (${parsed.gateway || 'Payment'}) — ${parsed.amount} from ${parsed.senderName} for ticket #${matchedTicket.bandCode || matchedTicket.id} (${matchedTicket.attendeeName || matchedTicket.customerName})`;
-      const logItem = {
-        id: `sms_${nowMs}`,
-        text: parsed.rawText,
-        time: new Date(nowMs).toLocaleTimeString(),
-        status: logMsg,
-      };
-      setTymebankSmsLogs((prev) => {
-        const updated = [logItem, ...prev.slice(0, 49)];
-        try {
-          localStorage.setItem('tymebank_sms_logs', JSON.stringify(updated));
-        } catch {}
-        return updated;
-      });
-
-      return {
-        success: true,
-        message: logMsg,
-        ticket: matchedTicket,
-        data: {
-          paidAmount: parsed.numericAmount,
-          amountLabel: parsed.amount,
-          customerName: parsed.senderName,
-          ticketId: matchedTicket.id,
-        },
-      };
-    }
-
-    // No matching ticket found immediately -> trigger payment alarm so Admin can review and approve manually as backup
-    const alarmData: ActivePaymentAlarm = {
-      id: `alarm_${nowMs}`,
-      amount: parsed.amount,
-      numericAmount: parsed.numericAmount,
-      customer: parsed.senderName,
-      rawSms: parsed.rawText,
-      dateMs: nowMs,
-    };
-
-    setActivePaymentAlarm(alarmData);
-    startLoopingPaymentAlarm(newOrderSoundRef.current);
-    void triggerBackgroundNotification(
-      'PAYMENT RECEIVED - Check SMS',
-      `${parsed.amount} from ${parsed.senderName}`,
-      'payment-received-alarm'
-    );
-
-    const logMsg = `ALARM RINGING — ${parsed.amount} from ${parsed.senderName} — Manual backup approval available`;
-    const logItem = {
-      id: `sms_${nowMs}`,
-      text: parsed.rawText,
-      time: new Date(nowMs).toLocaleTimeString(),
-      status: logMsg,
-    };
-    setTymebankSmsLogs((prev) => {
-      const updated = [logItem, ...prev.slice(0, 49)];
-      try {
-        localStorage.setItem('tymebank_sms_logs', JSON.stringify(updated));
-      } catch {}
-      return updated;
-    });
-
-    return {
-      success: true,
-      message: logMsg,
-      data: {
-        paidAmount: parsed.numericAmount,
-        amountLabel: parsed.amount,
-        customerName: parsed.senderName,
-      },
-    };
-  };
-
-  const processTymebankSmsRef = useRef(processTymebankSms);
-  useEffect(() => {
-    processTymebankSmsRef.current = processTymebankSms;
-  });
-
-  const tymebankSmsLogsRef = useRef(tymebankSmsLogs);
-  useEffect(() => {
-    tymebankSmsLogsRef.current = tymebankSmsLogs;
-  }, [tymebankSmsLogs]);
-
-  const processedSmsKeysRef = useRef<Set<string>>(
-    (() => {
-      try {
-        const raw = localStorage.getItem('ub_processed_sms_ids');
-        if (raw) {
-          const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed)) {
-            return new Set<string>(parsed.map((x) => String(x)));
-          }
-        }
-      } catch {}
-      return new Set<string>();
-    })()
-  );
-  const isScanningSmsRef = useRef(false);
-
-  const markSmsKeyProcessed = (smsKey: string, contentKey?: string) => {
-    processedSmsKeysRef.current.add(smsKey);
-    if (contentKey) {
-      processedSmsKeysRef.current.add(contentKey);
-    }
-    try {
-      const list = Array.from(processedSmsKeysRef.current).slice(-300);
-      processedSmsKeysRef.current = new Set(list);
-      localStorage.setItem('ub_processed_sms_ids', JSON.stringify(list));
-    } catch {}
-  };
-
-  const syncNativeBackgroundSmsState = async () => {
-    if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return;
-    try {
-      const [bgState, ringingNow] = await Promise.all([
-        getBackgroundSmsState(),
-        isNativePaymentAlarmActive(),
-      ]);
-      if (!bgState) return;
-      setSmsPermissionActive(Boolean(bgState.smsGranted));
-      localStorage.setItem('tymebank_sms_permission', bgState.smsGranted ? 'true' : 'false');
-
-      if (bgState.lastPaymentSmsText && (!lastPaymentSmsText || bgState.lastPaymentSmsAt >= lastPaymentSmsAt)) {
-        setLastPaymentSmsText(bgState.lastPaymentSmsText);
-        setLastPaymentSmsSender(bgState.lastPaymentSmsSender || '');
-        setLastPaymentSmsAt(bgState.lastPaymentSmsAt || '');
-        if (bgState.lastPaymentAmount) {
-          setLastPaymentAmount(bgState.lastPaymentAmount);
-        }
-        try {
-          localStorage.setItem('ub_last_payment_sms_text', bgState.lastPaymentSmsText);
-          localStorage.setItem('ub_last_payment_sms_sender', bgState.lastPaymentSmsSender || '');
-          localStorage.setItem('ub_last_payment_sms_at', bgState.lastPaymentSmsAt || '');
-          if (bgState.lastPaymentAmount) {
-            localStorage.setItem('ub_last_payment_amount', bgState.lastPaymentAmount);
-          }
-        } catch {}
-      }
-      if (bgState.lastConfirmedReference) {
-        setLastConfirmedReference(bgState.lastConfirmedReference);
-        try {
-          localStorage.setItem('ub_last_confirmed_reference', bgState.lastConfirmedReference);
-        } catch {}
-      }
-
-      if (ringingNow || bgState.alarmActive) {
-        const parsedFallback = checkIsTymeBankPaymentAlertSms(
-          bgState.lastPaymentSmsText || '',
-          bgState.lastPaymentSmsSender || 'TymeBank'
-        );
-        setActivePaymentAlarm({
-          id: `native_alarm_${Date.now()}`,
-          amount: bgState.lastPaymentAmount || parsedFallback.amount || 'Payment',
-          numericAmount: parsedFallback.numericAmount,
-          customer: bgState.lastPaymentSmsSender || parsedFallback.senderName || 'Customer',
-          rawSms: bgState.lastPaymentSmsText || '',
-          dateMs: bgState.lastPaymentSmsAt ? Date.parse(bgState.lastPaymentSmsAt) || Date.now() : Date.now(),
-        });
-      }
-    } catch {}
-  };
-
-  /**
-   * Scans real phone SMS inbox ONLY for telemetry / payment alarm detection.
-   * NEVER auto-approves tickets or wallet balances.
-   */
-  const scanRealSmsInbox = async (options?: {
-    promptIfNeeded?: boolean;
-    sinceMs?: number;
-  }): Promise<{
-    granted: boolean;
-    scannedCount: number;
-    matchedCount: number;
-    results: { success: boolean; message: string; data?: any }[];
-  }> => {
-    if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-      return { granted: false, scannedCount: 0, matchedCount: 0, results: [] };
-    }
-
-    if (isScanningSmsRef.current) {
-      const grantedNow = await checkSmsPermissionGranted();
-      setSmsPermissionActive(grantedNow);
-      return { granted: grantedNow, scannedCount: 0, matchedCount: 0, results: [] };
-    }
-
-    isScanningSmsRef.current = true;
-    try {
-      await syncNativeBackgroundSmsState();
-      let granted = await checkSmsPermissionGranted();
-      if (!granted && options?.promptIfNeeded) {
-        const req = await ensureSmsPermission();
-        granted = req.granted;
-      }
-      setSmsPermissionActive(granted);
-      if (!granted) {
-        return { granted: false, scannedCount: 0, matchedCount: 0, results: [] };
-      }
-
-      const sinceMs = options?.sinceMs ?? Date.now() - 24 * 60 * 60 * 1000;
-      const inbox = await readRealSmsInbox({ limit: 50, sinceMs });
-      if (!inbox.granted) {
-        setSmsPermissionActive(false);
-        return { granted: false, scannedCount: 0, matchedCount: 0, results: [] };
-      }
-
-      const ordered = [...inbox.messages].sort((a, b) => a.dateMs - b.dateMs);
-      const results: { success: boolean; message: string; data?: any }[] = [];
-      let matchedCount = 0;
-      const nowMs = Date.now();
-
-      for (const msg of ordered) {
-        const smsKey = `sms_${msg.id}_${msg.dateMs}`;
-        const contentKey = `norm_${String(msg.sender || '').trim().toLowerCase()}_${String(msg.body || '').trim()}_${Math.floor((msg.dateMs || 0) / 15000)}`;
-        if (processedSmsKeysRef.current.has(smsKey) || processedSmsKeysRef.current.has(contentKey)) {
-          continue;
-        }
-        if (tymebankSmsLogsRef.current.some((l) => l.text === msg.body)) {
-          markSmsKeyProcessed(smsKey, contentKey);
-          continue;
-        }
-
-        const parsed = checkIsTymeBankPaymentAlertSms(msg.body, msg.sender);
-        markSmsKeyProcessed(smsKey, contentKey);
-        if (!parsed.isPayment) {
-          continue;
-        }
-
-        // Only ring alarm automatically for recent incoming SMS (within last 10 mins) or manual check
-        const isRecent = nowMs - (msg.dateMs || 0) <= 10 * 60 * 1000;
-        if (isRecent || options?.promptIfNeeded) {
-          const res = processTymebankSmsRef.current(msg.body, msg.sender);
-          if (res.success) {
-            matchedCount += 1;
-            results.push({ success: true, message: res.message, data: res.data });
-          }
-        } else {
-          // Historical SMS found during inbox read: log quietly without auto-approving or blaring old alarms
-          recordLivePaymentTelemetry({
-            smsText: parsed.rawText,
-            sender: parsed.senderName || msg.sender,
-            amount: parsed.amount,
-          });
-          matchedCount += 1;
-          results.push({
-            success: true,
-            message: `Found SMS: ${parsed.amount} from ${parsed.senderName}`,
-            data: { paidAmount: parsed.numericAmount, amountLabel: parsed.amount, customerName: parsed.senderName },
-          });
-        }
-      }
-
-      return {
-        granted: true,
-        scannedCount: ordered.length,
-        matchedCount,
-        results,
-      };
-    } finally {
-      isScanningSmsRef.current = false;
-    }
-  };
-
-  const scanRealSmsInboxRef = useRef(scanRealSmsInbox);
-  useEffect(() => {
-    scanRealSmsInboxRef.current = scanRealSmsInbox;
-  });
-
-  // Real Android SMS Broadcast Receiver + Native Payment Alarm Event Subscriptions
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-
-    let stopNativeSms: (() => void) | null = null;
-    let stopAlarmSub: (() => void) | null = null;
-    let appStateHandle: { remove: () => Promise<void> } | null = null;
-
-    const handleNotificationRoute = (route: string) => {
-      const cleanRoute = String(route || '').trim();
-      if (!cleanRoute) return;
-      const canAccessAdmin =
-        isAdminSessionActive() && sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
-      if (canAccessAdmin) {
-        setActiveModal(null);
-        navigateTo(cleanRoute);
-      } else {
-        try {
-          sessionStorage.setItem('ub_pending_admin_route', cleanRoute);
-        } catch {}
-        navigateTo('/login');
-      }
-    };
-
-    const handleSmsMessage = (msg: SmsInboxMessage) => {
-      try {
-        const smsKey = `sms_${msg.id}_${msg.dateMs}`;
-        const contentKey = `norm_${String(msg.sender || '').trim().toLowerCase()}_${String(msg.body || '').trim()}_${Math.floor((msg.dateMs || 0) / 15000)}`;
-        if (processedSmsKeysRef.current.has(smsKey) || processedSmsKeysRef.current.has(contentKey)) {
-          return;
-        }
-        if (tymebankSmsLogsRef.current.some((l) => l.text === msg.body)) {
-          markSmsKeyProcessed(smsKey, contentKey);
-          return;
-        }
-        const res = processTymebankSmsRef.current(msg.body, msg.sender);
-        if (res.success) {
-          markSmsKeyProcessed(smsKey, contentKey);
-        }
-      } catch (err) {
-        console.warn('Incoming SMS processing error:', err);
-      }
-    };
-
-    const handleWindowSmsEvent = (evt: any) => {
-      try {
-        const payload = evt?.data || evt?.detail || evt;
-        const sender = String(
-          payload?.address || payload?.sender || payload?.originatingAddress || ''
-        );
-        const body = String(payload?.body || payload?.messageBody || payload?.message || '');
-        if (!sender && !body) return;
-        handleSmsMessage({
-          id: String(payload?.id || `${Date.now()}`),
-          sender,
-          body,
-          dateMs: Number(payload?.dateMs || Date.now()),
-        });
-      } catch (err) {
-        console.warn('SMS event error:', err);
-      }
-    };
-
-    window.addEventListener('onSMSArrive', handleWindowSmsEvent as EventListener);
-    window.addEventListener('tymebankSmsReceived', handleWindowSmsEvent as EventListener);
-
-    if (Capacitor.isNativePlatform()) {
-      void configureNativePaymentAlarm({
-        mode: newOrderSoundRef.current.mode,
-        presetId: newOrderSoundRef.current.presetId,
-        volume: newOrderSoundRef.current.volume ?? 1,
-        customDataUrl: newOrderSoundRef.current.customDataUrl,
-      });
-
-      void (async () => {
-        await syncNativeBackgroundSmsState();
-        const pendingRoute = await consumePendingNotificationRoute();
-        if (pendingRoute) {
-          handleNotificationRoute(pendingRoute);
-        }
-
-        stopAlarmSub = await subscribeNativePaymentAlarmEvents({
-          onAlarm: (data) => {
-            const amt = data.amount || 'Payment';
-            const cust = data.customer || data.sender || 'Customer';
-            const raw = data.body || '';
-            recordLivePaymentTelemetry({
-              smsText: raw,
-              sender: cust,
-              amount: amt,
-            });
-            setActivePaymentAlarm({
-              id: data.id || `alarm_${Date.now()}`,
-              amount: amt,
-              customer: cust,
-              rawSms: raw,
-              dateMs: data.dateMs || Date.now(),
-            });
-            startLoopingPaymentAlarm(newOrderSoundRef.current);
-          },
-          onStopped: () => {
-            stopLoopingPaymentAlarm();
-            setActivePaymentAlarm(null);
-          },
-          onNavigate: (route) => {
-            handleNotificationRoute(route);
-          },
-        });
-
-        const granted = await checkSmsPermissionGranted();
-        setSmsPermissionActive(granted);
-        if (granted) {
-          stopNativeSms = await startNativeSmsListener(handleSmsMessage);
-        }
-        try {
-          appStateHandle = await CapacitorApp.addListener('appStateChange', ({ isActive }) => {
-            if (isActive) {
-              void (async () => {
-                await syncNativeBackgroundSmsState();
-                const routeFromNotif = await consumePendingNotificationRoute();
-                if (routeFromNotif) {
-                  handleNotificationRoute(routeFromNotif);
-                }
-                const nowGranted = await checkSmsPermissionGranted();
-                setSmsPermissionActive(nowGranted);
-                if (nowGranted && !stopNativeSms) {
-                  stopNativeSms = await startNativeSmsListener(handleSmsMessage);
-                }
-              })();
-            }
-          });
-        } catch {}
-      })();
-    }
-
-    return () => {
-      window.removeEventListener('onSMSArrive', handleWindowSmsEvent as EventListener);
-      window.removeEventListener('tymebankSmsReceived', handleWindowSmsEvent as EventListener);
-      if (stopNativeSms) stopNativeSms();
-      if (stopAlarmSub) stopAlarmSub();
-      if (appStateHandle) void appStateHandle.remove();
-    };
-  }, []);
-
-  // Auto-prompt Admin for Android SMS + Notification permissions when entering Admin views
-  const adminSmsAutoPromptedRef = useRef<boolean>(false);
-  useEffect(() => {
-    if (typeof window === 'undefined' || !Capacitor.isNativePlatform() || !isAppReady) return;
-    const isAdminNow = isAdminSessionActive();
-
-    void configureBackgroundSmsConfirmation({
-      enabled: true,
-      isAdminDevice: isAdminNow,
-      bankMessage: paymentBankMessage || 'TymeBank',
-      referenceFormat: paymentReferenceFormat || 'UB-',
-      projectId: firebaseConfig.projectId,
-      databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-      apiKey: firebaseConfig.apiKey,
-      refreshToken: (auth.currentUser as any)?.refreshToken || '',
-    });
-
-    if (!isAdminNow) return;
-    if (currentRoute === '/login' || currentRoute === '/app-lock') return;
-
-    void (async () => {
-      const granted = await checkSmsPermissionGranted();
-      setSmsPermissionActive(granted);
-      if (!granted && !adminSmsAutoPromptedRef.current) {
-        adminSmsAutoPromptedRef.current = true;
-        const reqRes = await ensureSmsPermission();
-        setSmsPermissionActive(reqRes.granted);
-        await ensureNotificationsPermission().catch(() => {});
-      }
-    })();
-  }, [isAppReady, currentUser?.role, currentUser?.email, currentRoute, paymentBankMessage, paymentReferenceFormat]);
 
   const checkInTicket = async (
     ticketIdOrCode: string
@@ -5122,6 +4044,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openAdminLoginFlow = () => {
+    if (BYPASS_FIVE_ADMIN_LOCKS) {
+      const authEmail = (auth?.currentUser?.email || currentUser?.email || '').toLowerCase().trim();
+      const hasVerifiedAdminAuth = Boolean(
+        pendingAdminAuthUser ||
+          (auth?.currentUser &&
+            (isEmailAdmin(authEmail) || (currentUser?.role || '').toLowerCase() === 'admin'))
+      );
+      if (hasVerifiedAdminAuth) {
+        handleAdminSecuritySuccess();
+      } else {
+        setCurrentRoute('/login');
+      }
+      return;
+    }
     setIsAdminSecurityModalOpen(true);
   };
 
@@ -5855,7 +4791,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           userDocData?.isAdmin === true;
         const isAdmin = isEmailAdmin(email) || isDocAdmin;
         if (isAdmin && email) {
-          if (localStorage.getItem('ub_admin_session') !== 'true') {
+          if (BYPASS_FIVE_ADMIN_LOCKS) {
+            localStorage.setItem('ub_admin_session', 'true');
+            sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+            sessionStorage.setItem('ub_app_active', 'true');
+            localStorage.setItem('ub_admin_email', email);
+          } else if (localStorage.getItem('ub_admin_session') !== 'true') {
             if (isSupabaseOAuthCallbackPending() || adminSecurityPendingRef.current) {
               return;
             }
@@ -6182,6 +5123,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     requireVerification?: boolean;
     requireSecurityVerification?: boolean;
     requireAdminSecurity?: boolean;
+    isAdmin?: boolean;
     pendingUser?: UserProfile;
     email?: string;
     fullName?: string;
@@ -6382,6 +5324,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {}
 
         if (isAdmin) {
+          if (BYPASS_FIVE_ADMIN_LOCKS) {
+            const adminUser: UserProfile = {
+              ...loggedInUser,
+              role: 'Admin',
+              walletBalance: walletBal,
+              isRegistered: true,
+              emailVerified: true,
+            };
+            localStorage.setItem('ub_admin_session', 'true');
+            sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+            sessionStorage.setItem('ub_app_active', 'true');
+            localStorage.setItem('ub_admin_email', targetEmail.toLowerCase().trim());
+            localStorage.setItem('wallet_balance', String(walletBal));
+            localStorage.setItem(`ub_wallet_balance_${targetEmail.toLowerCase().trim()}`, String(walletBal));
+            adminSecurityPendingRef.current = false;
+            handleSetPendingVerification(null);
+            setPendingAdminAuthUser(null);
+            setCurrentUser(adminUser);
+            localStorage.setItem('ub_user_profile', JSON.stringify(adminUser));
+            localStorage.setItem('ub_has_registered', 'true');
+            setIsAdminSecurityModalOpen(false);
+            setWelcomeMessage(`Welcome back, ${adminUser.name}!`);
+            let pendingRoute = '';
+            try {
+              pendingRoute = sessionStorage.getItem('ub_pending_admin_route') || '';
+              if (pendingRoute) sessionStorage.removeItem('ub_pending_admin_route');
+            } catch {}
+            if (pendingRoute) {
+              setActiveModal(null);
+              navigateTo(pendingRoute);
+            } else {
+              setActiveModal('admin-console');
+              setCurrentRoute('/');
+            }
+            return { success: true, isAdmin: true };
+          }
           localStorage.removeItem('ub_admin_session');
           sessionStorage.removeItem('ub_admin_5locks_passed');
           localStorage.setItem('ub_admin_email', targetEmail.toLowerCase().trim());
@@ -6530,7 +5508,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     vehicleType?: string;
     licensePlate?: string;
     driverLicenseNumber?: string;
-  }): Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean }> => {
+  }): Promise<{ success: boolean; error?: string; redirecting?: boolean; requireAdminSecurity?: boolean; isAdmin?: boolean }> => {
     if (options?.role && options.role !== 'Customer') {
       return {
         success: false,
@@ -6826,6 +5804,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             isRegistered: true,
             emailVerified: true,
           };
+          if (BYPASS_FIVE_ADMIN_LOCKS) {
+            localStorage.setItem('ub_admin_session', 'true');
+            sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+            sessionStorage.setItem('ub_app_active', 'true');
+            if (cleanEmail) {
+              localStorage.setItem('ub_admin_email', cleanEmail);
+              localStorage.setItem(`ub_wallet_balance_${cleanEmail}`, String(initialBal));
+            }
+            localStorage.setItem('wallet_balance', String(initialBal));
+            adminSecurityPendingRef.current = false;
+            setPendingAdminAuthUser(null);
+            setCurrentUser(adminProfile);
+            localStorage.setItem('ub_user_profile', JSON.stringify(adminProfile));
+            localStorage.setItem('ub_has_registered', 'true');
+            setIsAdminSecurityModalOpen(false);
+            setWelcomeMessage(`Welcome back, ${adminProfile.name}!`);
+            let pendingRoute = '';
+            try {
+              pendingRoute = sessionStorage.getItem('ub_pending_admin_route') || '';
+              if (pendingRoute) sessionStorage.removeItem('ub_pending_admin_route');
+            } catch {}
+            if (pendingRoute) {
+              setActiveModal(null);
+              navigateTo(pendingRoute);
+            } else {
+              setActiveModal('admin-console');
+              setCurrentRoute('/');
+            }
+            return { success: true, isAdmin: true };
+          }
           localStorage.removeItem('ub_admin_session');
           sessionStorage.removeItem('ub_admin_5locks_passed');
           if (cleanEmail) {
@@ -6952,20 +5960,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         localStorage.removeItem(`ub_admin_otp_${adminEmail}`);
         localStorage.removeItem(`ub_fingerprint_link_${adminEmail}`);
         localStorage.removeItem(`ub_wallet_balance_${adminEmail}`);
-      }
-
-      // Disable background Admin SMS payment confirmation on this device upon Admin logout
-      if (Capacitor.isNativePlatform()) {
-        void configureBackgroundSmsConfirmation({
-          enabled: false,
-          isAdminDevice: false,
-          bankMessage: paymentBankMessageRef.current || 'TymeBank',
-          referenceFormat: paymentReferenceFormatRef.current || 'UB-',
-          projectId: firebaseConfig.projectId,
-          databaseId: firebaseConfig.firestoreDatabaseId || '(default)',
-          apiKey: firebaseConfig.apiKey,
-          refreshToken: '',
-        });
       }
 
       // c) Do NOT delete admin account from Firebase / Database - only remove from this device / app
@@ -9229,29 +8223,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         updateSupportedBanks,
         appBaseUrl,
         updateAppBaseUrl,
-        processTymebankSms,
-        scanRealSmsInbox,
         tymebankPayshapNumber,
         updateTymebankPayshapNumber,
-        paymentBankMessage,
-        paymentReferenceFormat,
-        lastPaymentSmsText,
-        lastPaymentSmsSender,
-        lastPaymentSmsAt,
-        lastPaymentAmount,
-        lastConfirmedReference,
-        smsPermissionActive,
-        updatePaymentConfirmationSettings,
-        requestAdminSmsPermissionPopup,
         newOrderSound,
         updateNewOrderSound,
-        buyTicketAlarm,
-        updateBuyTicketAlarm,
-        activePaymentAlarm,
-        dismissPaymentAlarm,
-        activeBuyTicketAlarm,
-        dismissBuyTicketAlarm,
-        testPaymentAlarm,
         supportRingEnabled,
         setSupportRingEnabled,
         supportChats,
@@ -9270,8 +8245,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         rejectTicketFromChat,
         notificationBanner,
         dismissNotificationBanner,
-        tymebankSmsLogs,
-        clearTymebankSmsLogs,
         walletTopups,
         submitPayshapTopUpRequest,
         checkInTicket,

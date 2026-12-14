@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
-import { useApp } from '../../context/AppContext';
+import { useApp, BYPASS_FIVE_ADMIN_LOCKS } from '../../context/AppContext';
 import { db, auth, doc, getDoc, setDoc, serverTimestamp, sendSignInLinkToEmail } from '../../supabase';
-import { sha256 } from '../../utils/cryptoHelper';
+import { sha256, isAuthorizedAdminEmail } from '../../utils/cryptoHelper';
 import {
   enrollFingerprintBiometrics,
   authenticateWithBiometrics,
@@ -58,6 +58,20 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
   onSuccess,
 }) => {
   const { currentUser, pendingAdminAuthUser, cancelAdminLogin } = useApp();
+
+  const hasVerifiedAdminForBypass = Boolean(
+    BYPASS_FIVE_ADMIN_LOCKS &&
+      (pendingAdminAuthUser ||
+        (auth?.currentUser &&
+          (isAuthorizedAdminEmail(auth.currentUser.email || undefined) ||
+            (currentUser?.role || '').toLowerCase() === 'admin')))
+  );
+
+  useEffect(() => {
+    if (isOpen && hasVerifiedAdminForBypass) {
+      onSuccess();
+    }
+  }, [isOpen, hasVerifiedAdminForBypass, onSuccess]);
 
   const [modalMode, setModalMode] = useState<
     'SETUP' | 'VERIFY' | 'FINGERPRINT_EMAIL_VERIFY' | 'FORGOT_PATTERN'
@@ -198,6 +212,7 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
       .toLowerCase();
 
     const initVault = async () => {
+      if (hasVerifiedAdminForBypass) return;
       try {
         // Enforce all 5 locks start locked on every verification session across every device
         setVerifiedLocks({
@@ -996,6 +1011,10 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
     await cancelAdminLogin();
     onClose();
   };
+
+  if (isOpen && hasVerifiedAdminForBypass) {
+    return null;
+  }
 
   return (
     <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-3 sm:p-4 overflow-y-auto">

@@ -115,7 +115,7 @@ export const SendPayshapRequestModal: React.FC<SendPayshapRequestModalProps> = (
             Send PayShap Request to Customer
           </h2>
           <p className="text-xs text-gray-400 mt-0.5">
-            Send a PayShap Request from your TymeBank app for the exact ticket amount. Once customer approves and TymeBank SMS arrives, the ticket marks PAID automatically.
+            Send a PayShap Request from your TymeBank app for the exact ticket amount. Once the customer pays, confirm the payment manually in the app.
           </p>
         </div>
 

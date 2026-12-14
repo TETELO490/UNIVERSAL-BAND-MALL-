@@ -132,7 +132,7 @@ export const AuthModal: React.FC<AuthModalProps> = ({ onSuccess, onClose, reason
       } else {
         if (onSuccess) {
           onSuccess();
-        } else {
+        } else if (!res.isAdmin) {
           setActiveModal(null);
         }
       }

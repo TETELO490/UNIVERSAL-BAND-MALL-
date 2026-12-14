@@ -43,6 +43,8 @@ interface DiagnosticsPayload {
     hasClientId: boolean;
     effectiveClientId: string | null;
     hasSecret: boolean;
+    secretSource?: string;
+    secretLength?: number;
     hasWebhookSecret: boolean;
     hasFixieProxy?: boolean;
   };
@@ -96,6 +98,14 @@ export const AdminPayAtSettingsPage: React.FC = () => {
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         setDiagnostics(data);
+      } else if (data?.error) {
+        setDiagnostics({
+          environment: targetMode === 'sandbox' ? 'staging' : 'production',
+          baseUrl: targetMode === 'sandbox' ? 'https://e-api.staging-payat-labs.io' : 'https://e-api.payat-labs.io',
+          oauthOk: false,
+          oauthErrorCode: `HTTP_${res.status}`,
+          oauthError: String(data.error),
+        });
       }
     } catch {}
   };
@@ -512,6 +522,24 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                   </code>
                 </div>
 
+                {diagnostics.tokenUrl && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gray-400">Token URL:</span>
+                    <code className="text-gray-300 font-mono truncate max-w-[210px]">
+                      {diagnostics.tokenUrl}
+                    </code>
+                  </div>
+                )}
+
+                {diagnostics.scope && (
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-gray-400">Scope:</span>
+                    <code className="text-gray-300 font-mono truncate max-w-[210px]">
+                      {diagnostics.scope}
+                    </code>
+                  </div>
+                )}
+
                 {diagnostics.envStatus && (
                   <div className="pt-1.5 border-t border-white/10 flex flex-wrap gap-1.5 text-[10px]">
                     <span
@@ -530,16 +558,30 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                           : 'bg-amber-500/20 text-amber-300'
                       }`}
                     >
-                      Client ID: {diagnostics.envStatus.hasClientId ? 'Set' : 'Missing'}
+                      Client ID:{' '}
+                      {diagnostics.envStatus.hasClientId
+                        ? diagnostics.envStatus.effectiveClientId || 'Set'
+                        : 'Missing'}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded font-mono ${
-                        diagnostics.envStatus.hasSecret
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-red-500/20 text-red-300'
+                        !diagnostics.envStatus.hasSecret
+                          ? 'bg-red-500/20 text-red-300'
+                          : diagnostics.envStatus.secretSource?.includes('fallback')
+                          ? 'bg-amber-500/20 text-amber-300'
+                          : 'bg-emerald-500/20 text-emerald-300'
                       }`}
                     >
-                      Client secret: {diagnostics.envStatus.hasSecret ? 'Set' : 'Missing'}
+                      Client secret:{' '}
+                      {!diagnostics.envStatus.hasSecret
+                        ? 'Missing'
+                        : diagnostics.envStatus.secretSource?.includes('fallback')
+                        ? `Fallback (${diagnostics.envStatus.secretSource.replace(' (fallback)', '')}${
+                            diagnostics.envStatus.secretLength ? `, ${diagnostics.envStatus.secretLength} chars` : ''
+                          })`
+                        : `Set (${diagnostics.envStatus.secretSource || 'PAYAT_CLIENT_SECRET'}${
+                            diagnostics.envStatus.secretLength ? `, ${diagnostics.envStatus.secretLength} chars` : ''
+                          })`}
                     </span>
                     <span
                       className={`px-2 py-0.5 rounded font-mono ${
@@ -735,10 +777,10 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                 <div className="flex items-center justify-between gap-2 bg-white/5 px-2.5 py-1.5 rounded-lg">
                   <span className="text-gray-300">Fixie static proxy →</span>
                   <div className="flex items-center gap-1.5">
-                    <code className="text-amber-300 font-bold">FIXIE_URL</code>
+                    <code className="text-amber-300 font-bold">FIXIE_PROXY_URL</code>
                     <button
                       type="button"
-                      onClick={() => handleCopy('sec-fixie', 'FIXIE_URL')}
+                      onClick={() => handleCopy('sec-fixie', 'FIXIE_PROXY_URL')}
                       className="px-1.5 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[9px] cursor-pointer"
                     >
                       {copiedKey === 'sec-fixie' ? 'Copied' : 'Copy'}
@@ -747,7 +789,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                 </div>
               </div>
               <p className="text-[10px] text-gray-400">
-                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Never paste proxy credentials or private secrets into public database settings — keep <code className="text-amber-300">FIXIE_URL</code> strictly in server Secrets.
+                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Never paste proxy credentials or private secrets into public database settings — keep <code className="text-amber-300">FIXIE_PROXY_URL</code> (or <code className="text-amber-300">FIXIE_URL</code>) strictly in server Secrets.
               </p>
             </div>
 

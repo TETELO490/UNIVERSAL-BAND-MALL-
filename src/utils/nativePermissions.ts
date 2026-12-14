@@ -1,4 +1,4 @@
-import { Capacitor, PluginListenerHandle, registerPlugin } from '@capacitor/core';
+import { Capacitor, registerPlugin } from '@capacitor/core';
 
 export type PermissionCategory =
   | 'camera'
@@ -9,7 +9,6 @@ export type PermissionCategory =
   | 'location'
   | 'bluetooth'
   | 'notifications'
-  | 'sms'
   | 'phoneState';
 
 export interface PermissionCheckResult {
@@ -33,92 +32,15 @@ export interface BiometricAuthResult {
   message?: string;
 }
 
-export interface SmsInboxMessage {
-  id: string;
-  sender: string;
-  body: string;
-  dateMs: number;
-}
-
-export interface BackgroundSmsConfig {
-  enabled: boolean;
-  isAdminDevice: boolean;
-  bankMessage: string;
-  referenceFormat: string;
-  projectId: string;
-  databaseId: string;
-  apiKey: string;
-  refreshToken?: string;
-}
-
-export interface BackgroundSmsState {
-  smsGranted: boolean;
-  readSmsGranted: boolean;
-  receiveSmsGranted: boolean;
-  enabled: boolean;
-  isAdminDevice: boolean;
-  bankMessage: string;
-  referenceFormat: string;
-  lastPaymentSmsText: string;
-  lastPaymentSmsSender: string;
-  lastPaymentSmsAt: string;
-  lastPaymentAmount?: string;
-  lastConfirmedReference: string;
-  alarmActive?: boolean;
-}
-
-export interface NativePaymentAlarmEvent {
-  id: string;
-  amount: string;
-  customer?: string;
-  sender: string;
-  body: string;
-  dateMs: number;
-}
-
 interface NativePermissionsBridge {
   checkPermission(options: { type: PermissionCategory }): Promise<{ granted: boolean; status: string }>;
   requestPermission(options: { type: PermissionCategory }): Promise<{ granted: boolean; status: string }>;
-  readSmsInbox(options?: { limit?: number; sinceMs?: number }): Promise<{
-    granted: boolean;
-    messages: SmsInboxMessage[];
-  }>;
-  configureBackgroundSmsConfirmation(options: BackgroundSmsConfig): Promise<{ saved: boolean }>;
-  getBackgroundSmsState(): Promise<BackgroundSmsState>;
-  startSmsListener(): Promise<{ listening: boolean; granted: boolean }>;
-  stopSmsListener(): Promise<{ listening: boolean }>;
-  addListener(
-    eventName: 'smsReceived',
-    listenerFunc: (msg: SmsInboxMessage) => void
-  ): Promise<PluginListenerHandle>;
   checkBiometricAvailability(): Promise<BiometricAvailabilityResult>;
   authenticateBiometric(options: {
     title?: string;
     subtitle?: string;
     description?: string;
   }): Promise<BiometricAuthResult>;
-  stopPaymentAlarm(): Promise<{ stopped: boolean }>;
-  isPaymentAlarmActive(): Promise<{ active: boolean }>;
-  configurePaymentAlarm(options: {
-    mode: 'preset' | 'custom';
-    presetId: string;
-    volume: number;
-    customDataUrl?: string;
-  }): Promise<{ saved: boolean }>;
-  triggerTestAlarm(options?: { volume?: number }): Promise<{ started: boolean }>;
-  consumePendingNotificationRoute(): Promise<{ route: string }>;
-  addListener(
-    eventName: 'paymentAlarm',
-    listenerFunc: (data: NativePaymentAlarmEvent) => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'paymentAlarmStopped',
-    listenerFunc: () => void
-  ): Promise<PluginListenerHandle>;
-  addListener(
-    eventName: 'notificationNavigate',
-    listenerFunc: (data: { route?: string }) => void
-  ): Promise<PluginListenerHandle>;
   openAppSettings(): Promise<{ opened: boolean }>;
   pickContact(): Promise<{ granted: boolean; cancelled?: boolean; name?: string; phone?: string }>;
 }
@@ -166,10 +88,6 @@ const CATEGORY_LABELS: Record<PermissionCategory, { title: string; message: stri
   notifications: {
     title: 'Permission needed: Notifications',
     message: 'Notification permission was denied. Please allow Notifications in App Settings to receive order alerts.',
-  },
-  sms: {
-    title: 'Permission needed: SMS Messages',
-    message: 'Payment Alarm will not work without SMS permission. We only read incoming bank payment SMS so your phone rings loudly when a real payment arrives.',
   },
   phoneState: {
     title: 'Permission needed: Phone Status',
@@ -486,50 +404,6 @@ export async function checkNotificationsPermissionGranted(): Promise<boolean> {
 }
 
 /**
- * Checks whether Android READ_SMS / RECEIVE_SMS permission is currently granted.
- */
-export async function checkSmsPermissionGranted(): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) return false;
-  try {
-    const res = await NativePermissions.checkPermission({ type: 'sms' });
-    const granted = Boolean(res?.granted);
-    localStorage.setItem('tymebank_sms_permission', granted ? 'true' : 'false');
-    return granted;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Ensures REAL Android SMS permission (READ_SMS, RECEIVE_SMS via ActivityResultLauncher).
- */
-export async function ensureSmsPermission(): Promise<PermissionCheckResult> {
-  if (typeof window === 'undefined') {
-    return { granted: false, denied: true, message: 'SMS is unavailable in this environment.' };
-  }
-
-  if (Capacitor.isNativePlatform()) {
-    const nativeRes = await requestNativeAndroidPermission(
-      'sms',
-      'Payment Alarm will not work without SMS permission. Allow SMS access so Universal Band can ring an alarm when GoTyme / TymeBank payment SMS arrive.'
-    );
-    if (nativeRes.granted) {
-      localStorage.setItem('tymebank_sms_permission', 'true');
-      try {
-        await NativePermissions.startSmsListener();
-      } catch {}
-    } else {
-      localStorage.setItem('tymebank_sms_permission', 'false');
-    }
-    return nativeRes;
-  }
-
-  const msg = 'SMS inbox reading requires the Android app with SMS permission allowed in Settings.';
-  notifyPermissionDenied('sms', msg);
-  return { granted: false, denied: true, message: msg };
-}
-
-/**
  * Ensures REAL Android READ_PHONE_STATE permission.
  */
 export async function ensurePhoneStatePermission(): Promise<PermissionCheckResult> {
@@ -540,60 +414,6 @@ export async function ensurePhoneStatePermission(): Promise<PermissionCheckResul
     return requestNativeAndroidPermission('phoneState');
   }
   return { granted: true };
-}
-
-/**
- * Reads REAL SMS messages directly from Android's SMS Inbox (content://sms/inbox).
- * Never returns mock data; requires READ_SMS permission.
- */
-export async function readRealSmsInbox(options?: {
-  limit?: number;
-  sinceMs?: number;
-}): Promise<{ granted: boolean; messages: SmsInboxMessage[] }> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return { granted: false, messages: [] };
-  }
-  try {
-    const res = await NativePermissions.readSmsInbox(options);
-    return {
-      granted: Boolean(res?.granted),
-      messages: Array.isArray(res?.messages) ? res.messages : [],
-    };
-  } catch (err) {
-    console.warn('readRealSmsInbox error:', err);
-    return { granted: false, messages: [] };
-  }
-}
-
-/**
- * Subscribes to live incoming Android SMS broadcasts (Telephony.Sms.Intents.SMS_RECEIVED).
- */
-export async function startNativeSmsListener(
-  onSms: (msg: SmsInboxMessage) => void
-): Promise<() => void> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return () => {};
-  }
-  let handle: PluginListenerHandle | null = null;
-  try {
-    const status = await NativePermissions.startSmsListener();
-    if (!status?.granted) {
-      return () => {};
-    }
-    handle = await NativePermissions.addListener('smsReceived', (msg) => {
-      if (msg && msg.body) {
-        onSms(msg);
-      }
-    });
-  } catch (err) {
-    console.warn('startNativeSmsListener error:', err);
-  }
-  return () => {
-    try {
-      if (handle) void handle.remove();
-      void NativePermissions.stopSmsListener();
-    } catch {}
-  };
 }
 
 /**
@@ -659,139 +479,4 @@ export async function authenticateNativeBiometric(options?: {
       errorMessage: err?.message || 'Fingerprint prompt failed to open.',
     };
   }
-}
-
-/**
- * Configures Android's always-on background SMS Payment BroadcastReceiver with Admin's live filters
- * and Firestore connection metadata so orders confirm even when the app is closed.
- */
-export async function configureBackgroundSmsConfirmation(
-  config: BackgroundSmsConfig
-): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return false;
-  }
-  try {
-    const res = await NativePermissions.configureBackgroundSmsConfirmation(config);
-    return Boolean(res?.saved);
-  } catch (err) {
-    console.warn('configureBackgroundSmsConfirmation error:', err);
-    return false;
-  }
-}
-
-/**
- * Reads current SMS permission state and any background SMS confirmations persisted by Android.
- */
-export async function getBackgroundSmsState(): Promise<BackgroundSmsState | null> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return null;
-  }
-  try {
-    return await NativePermissions.getBackgroundSmsState();
-  } catch (err) {
-    console.warn('getBackgroundSmsState error:', err);
-    return null;
-  }
-}
-
-export async function stopNativePaymentAlarm(): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return false;
-  }
-  try {
-    const res = await NativePermissions.stopPaymentAlarm();
-    return Boolean(res?.stopped);
-  } catch (err) {
-    console.warn('stopNativePaymentAlarm error:', err);
-    return false;
-  }
-}
-
-export async function isNativePaymentAlarmActive(): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return false;
-  }
-  try {
-    const res = await NativePermissions.isPaymentAlarmActive();
-    return Boolean(res?.active);
-  } catch (err) {
-    return false;
-  }
-}
-
-export async function configureNativePaymentAlarm(options: {
-  mode: 'preset' | 'custom';
-  presetId: string;
-  volume: number;
-  customDataUrl?: string;
-}): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return false;
-  }
-  try {
-    const res = await NativePermissions.configurePaymentAlarm(options);
-    return Boolean(res?.saved);
-  } catch (err) {
-    console.warn('configureNativePaymentAlarm error:', err);
-    return false;
-  }
-}
-
-export async function triggerNativeTestAlarm(options?: { volume?: number }): Promise<boolean> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return false;
-  }
-  try {
-    const res = await NativePermissions.triggerTestAlarm(options);
-    return Boolean(res?.started);
-  } catch (err) {
-    console.warn('triggerNativeTestAlarm error:', err);
-    return false;
-  }
-}
-
-export async function consumePendingNotificationRoute(): Promise<string> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return '';
-  }
-  try {
-    const res = await NativePermissions.consumePendingNotificationRoute();
-    return String(res?.route || '').trim();
-  } catch {
-    return '';
-  }
-}
-
-export async function subscribeNativePaymentAlarmEvents(handlers: {
-  onAlarm: (data: NativePaymentAlarmEvent) => void;
-  onStopped: () => void;
-  onNavigate?: (route: string) => void;
-}): Promise<() => void> {
-  if (typeof window === 'undefined' || !Capacitor.isNativePlatform()) {
-    return () => {};
-  }
-  const handles: PluginListenerHandle[] = [];
-  try {
-    handles.push(await NativePermissions.addListener('paymentAlarm', handlers.onAlarm));
-    handles.push(await NativePermissions.addListener('paymentAlarmStopped', handlers.onStopped));
-    if (handlers.onNavigate) {
-      handles.push(
-        await NativePermissions.addListener('notificationNavigate', (data) => {
-          if (data?.route) {
-            handlers.onNavigate?.(String(data.route));
-          }
-        })
-      );
-    }
-  } catch (err) {
-    console.warn('subscribeNativePaymentAlarmEvents error:', err);
-  }
-  return () => {
-    handles.forEach((h) => {
-      try {
-        void h.remove();
-      } catch {}
-    });
-  };
 }

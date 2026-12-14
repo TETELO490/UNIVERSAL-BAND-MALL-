@@ -164,7 +164,7 @@ export const LoginPage: React.FC = () => {
       const res = await signInWithGoogle();
       if (!res.success) {
         setGoogleError(res.error || 'Google sign-in cancelled');
-      } else if (!res.redirecting && !res.requireAdminSecurity) {
+      } else if (!res.redirecting && !res.requireAdminSecurity && !res.isAdmin) {
         navigateTo('/dashboard');
       }
     } catch (err: any) {
