@@ -44,10 +44,11 @@ export const AdminEventsPage: React.FC = () => {
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
-  const isAdmin =
+  const isAdmin = Boolean(
     isRegisteredAdminUser &&
-    has5LocksPassed &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(currentUser?.email)
+  );
 
   const [selectedPayshapTicket, setSelectedPayshapTicket] = useState<Ticket | null>(null);
   const [showEventModal, setShowEventModal] = useState<boolean>(false);

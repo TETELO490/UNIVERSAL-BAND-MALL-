@@ -134,6 +134,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     paymentUrl: string;
     paymentKey?: string;
     sessionId?: string;
+    attachToken?: string;
     accountNumber?: string;
     expiresAt?: string;
     mode?: 'sandbox' | 'live';
@@ -527,6 +528,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
             paymentUrl: checkoutUrl,
             paymentKey,
             sessionId: paymentKey,
+            attachToken: data.attachToken,
             accountNumber: data.accountNumber,
             expiresAt: data.expiresAt,
             mode: resolvedMode,
@@ -1334,6 +1336,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           paymentUrl={payAtResult.paymentUrl}
           paymentKey={payAtResult.paymentKey}
           sessionId={payAtResult.sessionId}
+          attachToken={payAtResult.attachToken}
           accountNumber={payAtResult.accountNumber}
           expiresAt={payAtResult.expiresAt}
           mode={payAtResult.mode}

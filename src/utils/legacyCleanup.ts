@@ -139,15 +139,18 @@ export function getUserOwnedEventIds(
   return ownedEvents;
 }
 
-export function isUserVerifiedAdminSession(user: Partial<UserProfile> | null | undefined): boolean {
+export function isUserVerifiedAdminSession(
+  user: Partial<UserProfile> | null | undefined,
+  verifiedAuthEmail?: string | null
+): boolean {
   if (!user || !user.isRegistered || !user.id || user.id === 'guest_user') return false;
-  const roleLower = (user.role || '').toLowerCase();
-  const isAdminAccount = roleLower === 'admin' || isAuthorizedAdminEmail(user.email);
+  const effectiveEmail = (verifiedAuthEmail || user.email || '').trim().toLowerCase();
+  if (!effectiveEmail || !isAuthorizedAdminEmail(effectiveEmail)) return false;
   const hasSession =
     typeof window !== 'undefined' &&
     localStorage.getItem('ub_admin_session') === 'true' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
-  return Boolean(hasSession && isAdminAccount);
+  return Boolean(hasSession);
 }
 
 /**

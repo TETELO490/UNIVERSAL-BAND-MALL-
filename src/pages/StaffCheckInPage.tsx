@@ -114,7 +114,7 @@ type OverlayState =
   | null;
 
 export const StaffCheckInPage: React.FC = () => {
-  const { events, stores, currentUser, navigateTo } = useApp();
+  const { events, stores, currentUser, firebaseUser, navigateTo } = useApp();
 
   // State
   const [operatingMode, setOperatingMode] = useState<'gate' | 'bar_food'>('bar_food');
@@ -135,11 +135,12 @@ export const StaffCheckInPage: React.FC = () => {
   const wakeLockRef = useRef<any>(null);
   const overlayTimerRef = useRef<any>(null);
 
-  const isStaffOrAdmin =
-    currentUser.role === 'Admin' ||
-    currentUser.role === 'Promoter' ||
-    currentUser.role === 'Staff' ||
-    (currentUser as any).isStaff === true;
+  const isStaffOrAdmin = Boolean(
+    (firebaseUser && isUserVerifiedAdminSession(currentUser, firebaseUser.email)) ||
+      currentUser.role === 'Promoter' ||
+      currentUser.role === 'Staff' ||
+      (currentUser as any).isStaff === true
+  );
 
   // Check NDEFReader support on mount
   useEffect(() => {

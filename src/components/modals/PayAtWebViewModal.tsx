@@ -43,6 +43,7 @@ export interface PayAtWebViewModalProps {
   attendeeName?: string;
   paymentKey?: string;
   sessionId?: string;
+  attachToken?: string;
   accountNumber?: string;
   expiresAt?: string;
   mode?: 'sandbox' | 'live';
@@ -88,6 +89,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
   attendeeName,
   paymentKey,
   sessionId,
+  attachToken,
   mode,
   orderType = 'ticket',
   onPaymentSuccess,
@@ -464,7 +466,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
         await safeApiFetch('/api/payat/cancel-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeader },
-          body: JSON.stringify({ paymentKey: activeKey, mode }),
+          body: JSON.stringify({ paymentKey: activeKey, mode, attachToken }),
         }).catch(() => {});
       }
 

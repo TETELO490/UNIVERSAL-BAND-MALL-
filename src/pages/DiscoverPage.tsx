@@ -36,10 +36,13 @@ export const DiscoverPage: React.FC = () => {
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
-  const isAdmin =
-    isUserLoggedIn &&
-    has5LocksPassed &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
+  const isAdmin = Boolean(
+    firebaseUser &&
+      isUserLoggedIn &&
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser?.email)
+  );
   const isPromoter = isUserLoggedIn && (roleLower === 'promoter' || roleLower === 'event organiser');
 
   const handleGetTicket = (e: React.MouseEvent, event: EventItem) => {

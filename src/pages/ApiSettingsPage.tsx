@@ -12,6 +12,8 @@ import {
 } from 'lucide-react';
 
 
+import { isValidPublicBackendUrl } from '../utils/apiHelper';
+
 export const ApiSettingsPage: React.FC = () => {
   const { navigateTo } = useApp();
 
@@ -20,33 +22,64 @@ export const ApiSettingsPage: React.FC = () => {
   const [onevoucherApiKey, setOnevoucherApiKey] = useState<string>('');
   const [showOnevoucherKey, setShowOnevoucherKey] = useState<boolean>(false);
   const [onevoucherSavedMessage, setOnevoucherSavedMessage] = useState<string | null>(null);
+  const [onevoucherErrorMessage, setOnevoucherErrorMessage] = useState<string | null>(null);
 
-  // Load saved values from localStorage on mount
+  // Load saved values on mount (migrating legacy localStorage API key to sessionStorage)
   useEffect(() => {
     try {
       const savedVoucherUrl = localStorage.getItem('onevoucher_api_url');
-      const savedVoucherKey = localStorage.getItem('onevoucher_api_key');
-
-      if (savedVoucherUrl) setOnevoucherApiUrl(savedVoucherUrl);
-      if (savedVoucherKey) setOnevoucherApiKey(savedVoucherKey);
+      if (savedVoucherUrl && isValidPublicBackendUrl(savedVoucherUrl)) {
+        setOnevoucherApiUrl(savedVoucherUrl);
+      }
+      const sessionKey = sessionStorage.getItem('onevoucher_api_key');
+      const legacyKey = localStorage.getItem('onevoucher_api_key');
+      if (sessionKey) {
+        setOnevoucherApiKey(sessionKey);
+      } else if (legacyKey) {
+        sessionStorage.setItem('onevoucher_api_key', legacyKey);
+        setOnevoucherApiKey(legacyKey);
+      }
+      if (legacyKey !== null) {
+        localStorage.removeItem('onevoucher_api_key');
+      }
     } catch (e) {
-      console.warn('Failed to load API settings from localStorage:', e);
+      console.warn('Failed to load OneVoucher settings:', e);
     }
   }, []);
 
-  // Save OneVoucher to localStorage
+  // Save OneVoucher configuration
   const handleSaveOneVoucher = (e: React.FormEvent) => {
     e.preventDefault();
+    setOnevoucherErrorMessage(null);
+    const cleanUrl = onevoucherApiUrl.trim();
+    const cleanKey = onevoucherApiKey.trim();
+
+    if (cleanUrl && !isValidPublicBackendUrl(cleanUrl)) {
+      setOnevoucherErrorMessage('OneVoucher endpoint must be a valid public HTTPS URL without embedded credentials.');
+      return;
+    }
+
     try {
-      localStorage.setItem('onevoucher_api_url', onevoucherApiUrl.trim());
-      localStorage.setItem('onevoucher_api_key', onevoucherApiKey.trim());
+      if (cleanUrl) {
+        localStorage.setItem('onevoucher_api_url', cleanUrl);
+      } else {
+        localStorage.removeItem('onevoucher_api_url');
+      }
+
+      if (cleanKey) {
+        sessionStorage.setItem('onevoucher_api_key', cleanKey);
+      } else {
+        sessionStorage.removeItem('onevoucher_api_key');
+      }
+      localStorage.removeItem('onevoucher_api_key');
 
       setOnevoucherSavedMessage('Saved Successfully');
       setTimeout(() => {
         setOnevoucherSavedMessage(null);
       }, 4000);
     } catch (e) {
-      console.warn('Error saving OneVoucher keys:', e);
+      console.warn('Error saving OneVoucher settings:', e);
+      setOnevoucherErrorMessage('Could not save OneVoucher settings.');
     }
   };
 
@@ -77,7 +110,7 @@ export const ApiSettingsPage: React.FC = () => {
           <div>
             <h1 className="text-xl font-black text-white tracking-tight">API Settings</h1>
             <p className="text-xs text-gray-400 mt-1 leading-relaxed">
-              Configure payment processing credentials and voucher endpoints. All keys are encrypted and stored locally.
+              Configure HTTPS voucher endpoints. API keys remain in temporary browser session storage for the current session only.
             </p>
           </div>
         </div>
@@ -106,6 +139,11 @@ export const ApiSettingsPage: React.FC = () => {
           <div className="mb-4 p-3 bg-emerald-500/15 border-2 border-emerald-500/50 rounded-2xl flex items-center gap-2 text-emerald-400 text-xs font-black animate-in fade-in duration-200">
             <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
             <span>{onevoucherSavedMessage}</span>
+          </div>
+        )}
+        {onevoucherErrorMessage && (
+          <div className="mb-4 p-3 bg-red-500/15 border border-red-500/50 rounded-2xl text-red-300 text-xs font-bold">
+            {onevoucherErrorMessage}
           </div>
         )}
 
@@ -164,7 +202,7 @@ export const ApiSettingsPage: React.FC = () => {
       {/* Security note footer */}
       <div className="text-center text-[10px] text-gray-500 flex items-center justify-center gap-1.5 pt-2">
         <Lock className="w-3 h-3 text-[#FACC15]" />
-        <span>Stored securely in browser localStorage • Never sent to unauthorized servers</span>
+        <span>API keys stay in temporary session storage and clear when this browser tab closes</span>
       </div>
     </div>
   );

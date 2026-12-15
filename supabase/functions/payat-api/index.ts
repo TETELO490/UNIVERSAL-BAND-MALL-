@@ -1,13 +1,57 @@
 import { createClient } from "npm:@supabase/supabase-js@2";
 
-const corsHeaders: Record<string, string> = {
-  "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-requested-with",
+const ALLOWED_ORIGIN_PATTERNS = [
+  /^capacitor:\/\/localhost$/i,
+  /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i,
+  /^https:\/\/([a-z0-9-]+\.)*universalbandmallt\.co\.za(:\d+)?$/i,
+  /^https:\/\/([a-z0-9-]+\.)*universalbandmall\.co\.za(:\d+)?$/i,
+  /^https:\/\/[a-z0-9-]+\.run\.app(:\d+)?$/i,
+  /^https:\/\/([a-z0-9-]+\.)*aistudio\.google\.com(:\d+)?$/i,
+  /^https:\/\/([a-z0-9-]+\.)*ai\.studio(:\d+)?$/i,
+  /^https:\/\/[a-z0-9-]+\.web\.app(:\d+)?$/i,
+  /^https:\/\/[a-z0-9-]+\.firebaseapp\.com(:\d+)?$/i,
+];
+
+const configuredAllowedOrigins = new Set(
+  [
+    Deno.env.get("APP_URL"),
+    Deno.env.get("PUBLIC_WEB_APP_URL"),
+    Deno.env.get("VITE_PUBLIC_APP_URL"),
+    Deno.env.get("VITE_BACKEND_URL"),
+    Deno.env.get("CORS_ALLOWED_ORIGINS"),
+  ]
+    .filter(Boolean)
+    .join(",")
+    .split(",")
+    .map((v) => {
+      try {
+        return new URL(v.trim()).origin;
+      } catch {
+        return "";
+      }
+    })
+    .filter(Boolean)
+);
+
+const isAllowedOrigin = (raw?: string | null): boolean => {
+  const clean = String(raw || "").trim().replace(/\/+$/, "");
+  if (!clean) return false;
+  if (configuredAllowedOrigins.has(clean)) return true;
+  return ALLOWED_ORIGIN_PATTERNS.some((rx) => rx.test(clean));
 };
 
-const jsonResponse = (body: unknown, status = 200): Response =>
-  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...corsHeaders } });
+const getCorsHeaders = (req?: Request): Record<string, string> => {
+  const reqOrigin = String(req?.headers.get("origin") || "").trim().replace(/\/+$/, "");
+  const allowed = Boolean(reqOrigin && isAllowedOrigin(reqOrigin));
+  return {
+    ...(allowed ? { "Access-Control-Allow-Origin": reqOrigin, Vary: "Origin" } : {}),
+    "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+    "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-requested-with",
+  };
+};
+
+const jsonResponse = (body: unknown, status = 200, req?: Request): Response =>
+  new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...getCorsHeaders(req) } });
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();
@@ -67,7 +111,8 @@ async function verifyCaller(req: Request): Promise<{ id: string; email: string; 
   } catch { return null; }
 }
 
-const attachSecret = () => (Deno.env.get("PAYAT_WEBHOOK_SECRET") || Deno.env.get("PAYAT_CLIENT_SECRET") || Deno.env.get("PAYAT_SECRET_KEY") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || "ub_attach_secret").trim();
+const RUNTIME_ATTACH_FALLBACK = toHex(crypto.getRandomValues(new Uint8Array(32)));
+const attachSecret = () => (Deno.env.get("PAYAT_WEBHOOK_SECRET") || Deno.env.get("PAYAT_CLIENT_SECRET") || Deno.env.get("PAYAT_SECRET_KEY") || Deno.env.get("PAYAT_SANDBOX_CLIENT_SECRET") || Deno.env.get("SUPABASE_SERVICE_ROLE_KEY") || RUNTIME_ATTACH_FALLBACK).trim();
 const signAttach = (pk: string, ref: string) => hmacHex(attachSecret(), `${pk}|${ref}`);
 const verifyAttach = async (tok: string, pk: string, ref: string) => /^[a-f0-9]{64}$/.test(tok.trim().toLowerCase()) && safeEq(tok.trim().toLowerCase(), await signAttach(pk, ref));
 
@@ -309,9 +354,13 @@ async function syncToSupabase(mapped: any, payload: any) {
     }
     const tMap = new Map<string, any>();
     if (tid) { const { data } = await sb.from("tickets").select("id, data").eq("id", tid).maybeSingle(); if (data) tMap.set(data.id, data.data); }
-    if (tMap.size === 0 && ref.replace(/[^a-zA-Z0-9_-]/g, "").length >= 6) {
-      const { data } = await sb.from("tickets").select("id, data").filter("data->>payshapReference", "ilike", `%${ref.replace(/[^a-zA-Z0-9_-]/g, "")}%`).limit(5);
-      for (const row of data || []) tMap.set(row.id, row.data);
+    if (tMap.size === 0) {
+      const safeRef = ref.replace(/[^a-zA-Z0-9_-]/g, "");
+      if (safeRef.replace(/[_-]/g, "").length >= 6) {
+        const escapedRef = safeRef.replace(/([%_\\])/g, "\\$1");
+        const { data } = await sb.from("tickets").select("id, data").filter("data->>payshapReference", "ilike", `%${escapedRef}%`).limit(5);
+        for (const row of data || []) tMap.set(row.id, row.data);
+      }
     }
     for (const [id, td] of tMap.entries()) {
       const ex = td && typeof td === "object" ? td : {};
@@ -331,12 +380,27 @@ const normPhone = (r?: string | null) => {
   return /^\+[1-9]\d{7,14}$/.test(d) ? d : /^0\d{9}$/.test(d) ? `+27${d.slice(1)}` : /^27\d{9}$/.test(d) ? `+${d}` : undefined;
 };
 const resolveOrigin = (req: Request, urls?: unknown[]) => {
-  const isLoc = (v: string) => /(^|\/\/)(localhost|127\.0\.0\.1)(:|\/|$)/i.test(v);
+  const isTrustedWebReturnOrigin = (cand: string) => {
+    try {
+      const p = new URL(cand);
+      const host = p.hostname.toLowerCase();
+      if (p.protocol !== "https:") return false;
+      if (host === "localhost" || host === "127.0.0.1" || host.endsWith(".supabase.co")) return false;
+      return isAllowedOrigin(p.origin);
+    } catch {
+      return false;
+    }
+  };
   const ro = (req.headers.get("origin") || "").trim().replace(/\/+$/, "");
-  if (ro && /^https:\/\//i.test(ro) && !isLoc(ro) && !ro.endsWith(".supabase.co")) return ro;
-  for (const u of urls || []) { try { const p = new URL(String(u || "").trim()); if (p.protocol === "https:" && !isLoc(p.origin) && !p.hostname.endsWith(".supabase.co")) return p.origin; } catch {} }
+  if (ro && isTrustedWebReturnOrigin(ro)) return new URL(ro).origin;
+  for (const u of urls || []) {
+    try {
+      const p = new URL(String(u || "").trim());
+      if (isTrustedWebReturnOrigin(p.origin)) return p.origin;
+    } catch {}
+  }
   const eu = (Deno.env.get("APP_URL") || Deno.env.get("PUBLIC_WEB_APP_URL") || "").trim().replace(/\/+$/, "");
-  return eu && /^https:\/\//i.test(eu) && !isLoc(eu) ? eu : PUBLIC_WEB_DEF;
+  return eu && isTrustedWebReturnOrigin(eu) ? new URL(eu).origin : PUBLIC_WEB_DEF;
 };
 const errMsg = (j: any, fb: string) => {
   if (!j || typeof j !== "object") return fb;
@@ -364,7 +428,7 @@ async function checkStatus(req: Request, p: any) {
         const sj: any = await r.json().catch(() => ({}));
         const mapped = mapState(sj, tid || rec?.ticketId);
         const effOid = oid || rec?.orderId || String(sj?.metadata?.orderId || "").trim() || mapped.reference || pk;
-        await saveSession({ ...mapped, orderId: effOid, merchantReference: mapped.reference || pk, environment: env.isStaging ? "staging" : "production", paymentKey: mapped.paymentKey || pk, sessionId: mapped.paymentKey || pk, updatedAt: new Date().toISOString() });
+        await saveSession({ ...mapped, userId: rec?.userId, orderId: effOid, merchantReference: mapped.reference || pk, environment: env.isStaging ? "staging" : "production", paymentKey: mapped.paymentKey || pk, sessionId: mapped.paymentKey || pk, updatedAt: new Date().toISOString() });
         if (mapped.finalized) await syncToSupabase(mapped, sj);
         return { success: true, orderId: effOid, paid: mapped.verified, ...mapped };
       }
@@ -388,7 +452,14 @@ async function checkStatus(req: Request, p: any) {
 }
 
 Deno.serve(async (req: Request) => {
-  if (req.method === "OPTIONS") return new Response("ok", { status: 200, headers: corsHeaders });
+  const reqOrigin = String(req.headers.get("origin") || "").trim().replace(/\/+$/, "");
+  if (req.method === "OPTIONS") {
+    if (reqOrigin && !isAllowedOrigin(reqOrigin)) {
+      return new Response("Forbidden", { status: 403 });
+    }
+    return new Response(null, { status: 204, headers: getCorsHeaders(req) });
+  }
+  const reply = (body: unknown, status = 200) => jsonResponse(body, status, req);
   const url = new URL(req.url);
   let route = url.pathname;
   const ai = route.indexOf("/api/");
@@ -399,13 +470,13 @@ Deno.serve(async (req: Request) => {
     if (req.method === "GET" && (route === "/" || route === "/api/health")) {
       let hasFixieProxy = false;
       try { hasFixieProxy = Boolean(getFixieUrl()); } catch {}
-      return jsonResponse({ ok: true, service: "universal-band-supabase-edge", runtime: "supabase-edge-deno", hasFixieProxy, timestamp: new Date().toISOString() });
+      return reply({ ok: true, service: "universal-band-supabase-edge", runtime: "supabase-edge-deno", hasFixieProxy, timestamp: new Date().toISOString() });
     }
 
     if (req.method === "GET" && route === "/api/payat/diagnostics") {
       const caller = await verifyCaller(req);
-      if (!caller) return jsonResponse({ success: false, error: "Authentication required." }, 401);
-      if (!caller.isAdmin) return jsonResponse({ success: false, error: "Admin privileges required." }, 403);
+      if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
+      if (!caller.isAdmin) return reply({ success: false, error: "Admin privileges required." }, 403);
       const env = await resolveEnv(url.searchParams.get("mode") || undefined);
       const { clientId, clientSecret, secretSource } = resolveOAuth(env.isStaging, env.publicSettings?.merchantId);
       let hasFixieProxy = false, fixErr: string | null = null;
@@ -415,7 +486,7 @@ Deno.serve(async (req: Request) => {
       if (fixErr) { oauthErrorCode = "INVALID_FIXIE_URL"; oauthError = fixErr; }
       else { try { await getToken(env, env.publicSettings?.merchantId, false); oauthOk = true; } catch (e: any) { oauthErrorCode = e?.code || "OAUTH_TOKEN_ERROR"; oauthError = e?.message || "OAuth failed"; } }
       const mid = normMerchant(Deno.env.get("PAYAT_MERCHANT_ID") || env.publicSettings?.merchantId);
-      return jsonResponse({
+      return reply({
         success: true, runtime: "supabase-edge-deno", environment: env.isStaging ? "staging" : "production", baseUrl: env.baseUrl, tokenUrl: env.tokenUrl, scope: env.scope,
         webhookUrl: env.publicSettings?.webhookUrl || `${SUPABASE_URL_DEF}/functions/v1/payat-webhook`, encoding: "hex", outboundIps,
         envStatus: { hasMerchantId: Boolean(mid), merchantId: mid, terminalId: Deno.env.get("PAYAT_TERMINAL_ID") || env.publicSettings?.terminalId || "TERM-001", hasClientId: Boolean(clientId), effectiveClientId: clientId || null, hasSecret: Boolean(clientSecret), secretSource, secretLength: clientSecret.length, hasWebhookSecret: Boolean(Deno.env.get("PAYAT_WEBHOOK_SECRET")), hasFixieProxy },
@@ -425,29 +496,29 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "GET" && route === "/api/payat/networks") {
       const caller = await verifyCaller(req);
-      if (!caller) return jsonResponse({ success: false, error: "Authentication required." }, 401);
-      if (!caller.isAdmin) return jsonResponse({ success: false, error: "Admin privileges required." }, 403);
+      if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
+      if (!caller.isAdmin) return reply({ success: false, error: "Admin privileges required." }, 403);
       const env = await resolveEnv(url.searchParams.get("mode") || undefined), cached = netCache.get(env.baseUrl);
-      if (cached && Date.now() < cached.exp) return jsonResponse({ success: true, networks: cached.data, cached: true });
+      if (cached && Date.now() < cached.exp) return reply({ success: true, networks: cached.data, cached: true });
       const r = await epayFetch(env, "/epay-api/networks", { method: "GET" });
       const j: any = await r.json().catch(() => null);
-      if (!r.ok || !Array.isArray(j)) return jsonResponse({ success: false, error: errMsg(j, `Pay@ returned HTTP ${r.status}`) }, r.status || 502);
+      if (!r.ok || !Array.isArray(j)) return reply({ success: false, error: errMsg(j, `Pay@ returned HTTP ${r.status}`) }, r.status || 502);
       netCache.set(env.baseUrl, { data: j, exp: Date.now() + 300_000 });
-      return jsonResponse({ success: true, networks: j });
+      return reply({ success: true, networks: j });
     }
 
     if (req.method === "GET" && route === "/api/check-payment-status") {
       const orderId = (url.searchParams.get("orderId") || "").trim(), paymentKey = (url.searchParams.get("paymentKey") || url.searchParams.get("sessionId") || "").trim();
       const reference = (url.searchParams.get("reference") || url.searchParams.get("ref") || "").trim(), ticketId = (url.searchParams.get("ticketId") || "").trim();
-      if (!orderId && !paymentKey && !reference && !ticketId) return jsonResponse({ success: false, error: "Missing orderId query parameter." }, 400);
-      return jsonResponse(await checkStatus(req, { orderId: orderId || reference, paymentKey, reference: reference || orderId, ticketId, mode: url.searchParams.get("mode") || "" }));
+      if (!orderId && !paymentKey && !reference && !ticketId) return reply({ success: false, error: "Missing orderId query parameter." }, 400);
+      return reply(await checkStatus(req, { orderId: orderId || reference, paymentKey, reference: reference || orderId, ticketId, mode: url.searchParams.get("mode") || "" }));
     }
 
     const body: Record<string, any> = req.method === "POST" ? await req.json().catch(() => { throw Object.assign(new Error("Invalid JSON body."), { statusCode: 400 }); }) : {};
 
     if (req.method === "POST" && ["/api/create-payment", "/api/payat/create-checkout", "/api/payat/create-payment"].includes(route)) {
       const rands = Number(body.amountInRands ?? body.amount);
-      if (!Number.isFinite(rands) || rands < 5 || rands > 100000) return jsonResponse({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 5 ? `Pay@ minimum is R5.00 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
+      if (!Number.isFinite(rands) || rands < 5 || rands > 100000) return reply({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 5 ? `Pay@ minimum is R5.00 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
       const caller = await verifyCaller(req), isAdmin = Boolean(caller?.isAdmin);
       const env = await resolveEnv(isAdmin ? body.mode : undefined);
       const envMid = (Deno.env.get("PAYAT_MERCHANT_ID") || "").trim(), bodyMid = String((isAdmin ? body.merchantId : "") || env.publicSettings?.merchantId || "").trim();
@@ -467,7 +538,7 @@ Deno.serve(async (req: Request) => {
       };
       const cleanEmail = String(body.customerEmail || "").trim(), validEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail) ? cleanEmail.slice(0, 255) : undefined;
       const validPhone = normPhone(body.customerPhone), cleanName = String(body.customerName || "").trim().slice(0, 50);
-      const cid = String(body.customerId || body.userId || caller?.id || "").trim();
+      const cid = String(caller?.id || body.customerId || body.userId || "").trim();
       const customerId = cid && cid !== "guest_user" ? cid.slice(0, 100) : `CUST-${(await sha256Hex(validPhone || validEmail || `${cleanName}:${mRef}`)).slice(0, 16).toUpperCase()}`;
       const metadata: Record<string, string> = { terminalId: terminalId.slice(0, 32) };
       if (body.ticketId) metadata.ticketId = String(body.ticketId).slice(0, 64);
@@ -489,38 +560,45 @@ Deno.serve(async (req: Request) => {
       const j: any = await apiRes.json().catch(() => ({}));
       const paymentUrl = String(j?.paymentUrl || j?.checkoutUrl || j?.url || "").trim(), paymentKey = String(j?.paymentKey || j?.sessionId || j?.id || "").trim();
       if (!apiRes.ok || !paymentUrl || isPayAtGo(paymentUrl)) {
-        return jsonResponse({ success: false, code: j?.type || `HTTP_${apiRes.status}`, error: isPayAtGo(paymentUrl) ? "Gateway returned a Pay@Go URL." : errMsg(j, `Pay@ returned HTTP ${apiRes.status}`) }, apiRes.ok ? 502 : apiRes.status);
+        return reply({ success: false, code: j?.type || `HTTP_${apiRes.status}`, error: isPayAtGo(paymentUrl) ? "Gateway returned a Pay@Go URL." : errMsg(j, `Pay@ returned HTTP ${apiRes.status}`) }, apiRes.ok ? 502 : apiRes.status);
       }
       const attachToken = await signAttach(paymentKey, mRef);
-      await saveSession({ status: "OPEN", reference: mRef, merchantReference: mRef, orderId: oid || mRef, environment: env.isStaging ? "staging" : "production", paymentKey: paymentKey || undefined, sessionId: paymentKey || mRef, accountNumber: j?.accountNumber, expiresAt: j?.expiresAt, ticketId: body.ticketId ? String(body.ticketId) : undefined, updatedAt: new Date().toISOString() });
-      return jsonResponse({ success: true, orderId: oid || mRef, paymentKey, sessionId: paymentKey || mRef, attachToken, checkout_url: paymentUrl, paymentUrl, checkoutUrl: paymentUrl, accountNumber: j?.accountNumber, expiresAt: j?.expiresAt, merchantReference: mRef, reference: mRef, merchantId, terminalId, amountInCents: cents, environment: env.isStaging ? "staging" : "production" }, 201);
+      await saveSession({ status: "OPEN", userId: caller?.id || undefined, reference: mRef, merchantReference: mRef, orderId: oid || mRef, environment: env.isStaging ? "staging" : "production", paymentKey: paymentKey || undefined, sessionId: paymentKey || mRef, accountNumber: j?.accountNumber, expiresAt: j?.expiresAt, ticketId: body.ticketId ? String(body.ticketId) : undefined, updatedAt: new Date().toISOString() });
+      return reply({ success: true, orderId: oid || mRef, paymentKey, sessionId: paymentKey || mRef, attachToken, checkout_url: paymentUrl, paymentUrl, checkoutUrl: paymentUrl, accountNumber: j?.accountNumber, expiresAt: j?.expiresAt, merchantReference: mRef, reference: mRef, merchantId, terminalId, amountInCents: cents, environment: env.isStaging ? "staging" : "production" }, 201);
     }
 
-    if (req.method === "POST" && route === "/api/payat/verify-payment") return jsonResponse(await checkStatus(req, body));
+    if (req.method === "POST" && route === "/api/payat/verify-payment") return reply(await checkStatus(req, body));
 
     if (req.method === "POST" && route === "/api/payat/cancel-payment") {
-      const caller = await verifyCaller(req);
-      if (!caller) return jsonResponse({ success: false, error: "Authentication required." }, 401);
       const pk = String(body.paymentKey || "").trim();
-      if (!pk) return jsonResponse({ success: false, error: "Missing paymentKey." }, 400);
-      const r = await epayFetch(await resolveEnv(body.mode), `/epay-api/payment-links/${encodeURIComponent(pk)}`, { method: "DELETE" });
+      if (!pk) return reply({ success: false, error: "Missing paymentKey." }, 400);
+      const caller = await verifyCaller(req), ex = await loadSession([pk]);
+      const isOwner = Boolean(ex?.userId && caller?.id && ex.userId === caller.id);
+      const tokenValid = Boolean(ex && (await verifyAttach(String(body.attachToken || ""), ex.paymentKey || pk, ex.merchantReference || "")));
+      if (!caller && !tokenValid) return reply({ success: false, error: "Authentication required." }, 401);
+      if (!caller?.isAdmin && !isOwner && !tokenValid) return reply({ success: false, error: "You are not authorized to cancel this payment link." }, 403);
+      const resolvedMode = caller?.isAdmin ? body.mode : (ex?.environment === "staging" ? "sandbox" : ex?.environment === "production" ? "live" : undefined);
+      const r = await epayFetch(await resolveEnv(resolvedMode), `/epay-api/payment-links/${encodeURIComponent(pk)}`, { method: "DELETE" });
       const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) return jsonResponse({ success: false, code: r.status === 409 ? "PAYMENT_IN_PROGRESS_OR_FINALIZED" : `HTTP_${r.status}`, error: errMsg(j, `Could not cancel (HTTP ${r.status})`) }, r.status);
+      if (!r.ok) return reply({ success: false, code: r.status === 409 ? "PAYMENT_IN_PROGRESS_OR_FINALIZED" : `HTTP_${r.status}`, error: errMsg(j, `Could not cancel (HTTP ${r.status})`) }, r.status);
       const mapped = mapState(j);
-      await saveSession({ status: "CANCELLED", reference: mapped.reference || pk, merchantReference: mapped.reference || pk, paymentKey: pk, updatedAt: new Date().toISOString() });
-      return jsonResponse({ success: true, ...mapped });
+      await saveSession({ status: "CANCELLED", userId: ex?.userId || caller?.id, orderId: ex?.orderId, ticketId: ex?.ticketId, environment: ex?.environment, reference: mapped.reference || ex?.merchantReference || pk, merchantReference: mapped.reference || ex?.merchantReference || pk, paymentKey: pk, updatedAt: new Date().toISOString() });
+      return reply({ success: true, ...mapped });
     }
 
     if (req.method === "POST" && route === "/api/payat/attach-ticket") {
       const tid = String(body.ticketId || "").trim(), keys = [body.paymentKey, body.reference].map((v) => String(v || "").trim()).filter(Boolean);
-      if (!tid || keys.length === 0) return jsonResponse({ success: false, error: "Missing ticketId or payment reference." }, 400);
+      if (!tid || keys.length === 0) return reply({ success: false, error: "Missing ticketId or payment reference." }, 400);
       const caller = await verifyCaller(req), ex = await loadSession(keys);
-      if (!ex) return jsonResponse({ success: false, error: "Payment session not found." }, 404);
+      if (!ex) return reply({ success: false, error: "Payment session not found." }, 404);
       if (!caller?.isAdmin && !(await verifyAttach(String(body.attachToken || ""), ex.paymentKey || "", ex.merchantReference))) {
-        return jsonResponse({ success: false, error: "Invalid attachment token." }, 401);
+        return reply({ success: false, error: "Invalid attachment token." }, 401);
+      }
+      if (ex.ticketId && ex.ticketId !== tid && !caller?.isAdmin) {
+        return reply({ success: false, error: "Payment session is already attached to a different ticket." }, 409);
       }
       let updated = false;
-      if (!ex.ticketId) { ex.ticketId = tid; ex.updatedAt = new Date().toISOString(); await saveSession(ex); updated = true; }
+      if (!ex.ticketId || (caller?.isAdmin && ex.ticketId !== tid)) { ex.ticketId = tid; ex.updatedAt = new Date().toISOString(); await saveSession(ex); updated = true; }
       const sb = getSbAdmin();
       if (sb && ex.paymentKey) {
         try {
@@ -528,15 +606,15 @@ Deno.serve(async (req: Request) => {
           if (tr?.data && typeof tr.data === "object") await sb.from("tickets").update({ data: { ...tr.data, payatPaymentKey: ex.paymentKey, payatMerchantReference: ex.merchantReference }, updated_at: new Date().toISOString() }).eq("id", tid);
         } catch {}
       }
-      return jsonResponse({ success: true, updated });
+      return reply({ success: true, updated });
     }
 
     if (req.method === "POST" && route === "/api/payat/create-refund") {
       const caller = await verifyCaller(req);
-      if (!caller) return jsonResponse({ success: false, error: "Authentication required." }, 401);
-      if (!caller.isAdmin) return jsonResponse({ success: false, error: "Admin privileges required." }, 403);
+      if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
+      if (!caller.isAdmin) return reply({ success: false, error: "Admin privileges required." }, 403);
       const pk = String(body.paymentKey || "").trim(), rands = Number(body.amountInRands), cid = String(body.customerId || "").trim();
-      if (!pk || !Number.isFinite(rands) || rands < 5 || rands > 100000 || !cid) return jsonResponse({ success: false, error: "Valid paymentKey, customerId, and amount (R5-R100,000) required." }, 400);
+      if (!pk || !Number.isFinite(rands) || rands < 5 || rands > 100000 || !cid) return reply({ success: false, error: "Valid paymentKey, customerId, and amount (R5-R100,000) required." }, 400);
       const env = await resolveEnv(body.mode), mRef = normRef(body.merchantReference, `REFUND-${Date.now().toString(36).toUpperCase()}`), origin = resolveOrigin(req);
       const r = await epayFetch(env, "/epay-api/refund-links", {
         method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
@@ -548,26 +626,26 @@ Deno.serve(async (req: Request) => {
         }),
       });
       const j: any = await r.json().catch(() => ({}));
-      if (!r.ok || !j?.refundUrl) return jsonResponse({ success: false, error: errMsg(j, `Refund failed (HTTP ${r.status})`) }, r.ok ? 502 : r.status);
-      return jsonResponse({ success: true, refundKey: j.refundKey, refundUrl: j.refundUrl, paymentKey: j.paymentKey, merchantReference: j.merchantReference, expiresAt: j.expiresAt }, 201);
+      if (!r.ok || !j?.refundUrl) return reply({ success: false, error: errMsg(j, `Refund failed (HTTP ${r.status})`) }, r.ok ? 502 : r.status);
+      return reply({ success: true, refundKey: j.refundKey, refundUrl: j.refundUrl, paymentKey: j.paymentKey, merchantReference: j.merchantReference, expiresAt: j.expiresAt }, 201);
     }
 
     if (req.method === "POST" && (route === "/api/payat/refund-status" || route === "/api/payat/cancel-refund")) {
       const caller = await verifyCaller(req);
-      if (!caller) return jsonResponse({ success: false, error: "Authentication required." }, 401);
-      if (!caller.isAdmin) return jsonResponse({ success: false, error: "Admin privileges required." }, 403);
+      if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
+      if (!caller.isAdmin) return reply({ success: false, error: "Admin privileges required." }, 403);
       const rk = String(body.refundKey || "").trim();
-      if (!rk) return jsonResponse({ success: false, error: "Missing refundKey." }, 400);
+      if (!rk) return reply({ success: false, error: "Missing refundKey." }, 400);
       const isDel = route.endsWith("cancel-refund");
       const r = await epayFetch(await resolveEnv(body.mode), isDel ? `/epay-api/refund-links/${encodeURIComponent(rk)}` : `/epay-api/refunds/${encodeURIComponent(rk)}`, { method: isDel ? "DELETE" : "GET" });
       const j: any = await r.json().catch(() => ({}));
-      if (!r.ok) return jsonResponse({ success: false, error: errMsg(j, `Refund request failed (HTTP ${r.status})`) }, r.status);
-      return jsonResponse({ success: true, refundState: j });
+      if (!r.ok) return reply({ success: false, error: errMsg(j, `Refund request failed (HTTP ${r.status})`) }, r.status);
+      return reply({ success: true, refundState: j });
     }
 
-    return jsonResponse({ success: false, error: `API endpoint not found: ${req.method} ${route}` }, 404);
+    return reply({ success: false, error: `API endpoint not found: ${req.method} ${route}` }, 404);
   } catch (err: any) {
-    return jsonResponse({ success: false, code: err?.code, serverIps: err?.serverIps, error: err?.message || "Pay@ Edge Function failed." }, err?.statusCode || 500);
+    return jsonResponse({ success: false, code: err?.code, serverIps: err?.serverIps, error: err?.message || "Pay@ Edge Function failed." }, err?.statusCode || 500, req);
   }
 });
 

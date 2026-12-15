@@ -13,15 +13,25 @@ import {
 } from 'lucide-react';
 import { doc, runTransaction, db } from '../supabase';
 import confetti from 'canvas-confetti';
+import { isValidPublicBackendUrl } from '../utils/apiHelper';
+import { isUserVerifiedAdminSession } from '../utils/legacyCleanup';
+import { isAuthorizedAdminEmail } from '../utils/cryptoHelper';
 
 export const WalletPage: React.FC = () => {
   const {
     currentUser,
+    firebaseUser,
     currentWalletBalance,
     topUpWallet,
     navigateTo,
     walletTransactions,
   } = useApp();
+
+  const isVerifiedAdmin = Boolean(
+    firebaseUser &&
+      isUserVerifiedAdminSession(currentUser) &&
+      isAuthorizedAdminEmail(firebaseUser.email || currentUser?.email)
+  );
 
   // Sub-view only for OneVoucher
   const [showOneVoucherModal, setShowOneVoucherModal] = useState<boolean>(false);
@@ -41,15 +51,32 @@ export const WalletPage: React.FC = () => {
   useEffect(() => {
     try {
       const vUrl = localStorage.getItem('onevoucher_api_url');
-      const vKey = localStorage.getItem('onevoucher_api_key');
-      if (vUrl) setOnevoucherApiUrl(vUrl);
-      if (vKey) setOnevoucherApiKey(vKey);
+      if (vUrl && isValidPublicBackendUrl(vUrl)) setOnevoucherApiUrl(vUrl.trim());
+      const sKey = sessionStorage.getItem('onevoucher_api_key');
+      const legacyKey = localStorage.getItem('onevoucher_api_key');
+      if (sKey) {
+        setOnevoucherApiKey(sKey);
+      } else if (legacyKey) {
+        sessionStorage.setItem('onevoucher_api_key', legacyKey);
+        setOnevoucherApiKey(legacyKey);
+      }
+      if (legacyKey !== null) {
+        localStorage.removeItem('onevoucher_api_key');
+      }
     } catch (e) {
       console.warn('Could not read API settings:', e);
     }
   }, []);
 
   const handleTopUp = async (amt: number) => {
+    if (!currentUser?.isRegistered || !currentUser?.id || currentUser.id === 'guest_user') {
+      setErrorMessage('Please sign in with a registered account before topping up.');
+      return;
+    }
+    if (!Number.isFinite(amt) || amt <= 0) {
+      setErrorMessage('Invalid top-up amount.');
+      return;
+    }
     setIsProcessing(true);
     setErrorMessage('');
     try {
@@ -82,6 +109,10 @@ export const WalletPage: React.FC = () => {
 
   const handleOneVoucherSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!currentUser?.isRegistered || !currentUser?.id || currentUser.id === 'guest_user') {
+      setErrorMessage('Please sign in with a registered account to redeem a voucher.');
+      return;
+    }
     const cleanDigits = voucherPin.replace(/[^0-9]/g, '');
     if (cleanDigits.length < 16) {
       setErrorMessage('Please enter a valid 16-digit OneVoucher PIN.');
@@ -92,6 +123,9 @@ export const WalletPage: React.FC = () => {
     setErrorMessage('');
     try {
       if (onevoucherApiUrl) {
+        if (!isValidPublicBackendUrl(onevoucherApiUrl)) {
+          throw new Error('Configured OneVoucher API URL must be a valid public HTTPS endpoint.');
+        }
         const res = await fetch(onevoucherApiUrl, {
           method: 'POST',
           headers: {
@@ -108,8 +142,10 @@ export const WalletPage: React.FC = () => {
         if (!res.ok) {
           throw new Error(data?.message || data?.error || `Voucher API returned ${res.status}`);
         }
-        const verifiedAmt = typeof data?.amount === 'number' && data.amount > 0 ? data.amount : voucherAmount;
-        await handleTopUp(verifiedAmt);
+        if (typeof data?.amount !== 'number' || !Number.isFinite(data.amount) || data.amount <= 0) {
+          throw new Error('Voucher API did not return a verified positive amount.');
+        }
+        await handleTopUp(data.amount);
         setVoucherPin('');
         return;
       }
@@ -125,14 +161,16 @@ export const WalletPage: React.FC = () => {
         if (vData.redeemed || vData.status === 'redeemed') {
           throw new Error('This voucher PIN has already been redeemed.');
         }
-        const amt = typeof vData.amount === 'number' && vData.amount > 0 ? vData.amount : voucherAmount;
+        if (typeof vData.amount !== 'number' || !Number.isFinite(vData.amount) || vData.amount <= 0) {
+          throw new Error('Voucher record is missing a valid positive amount.');
+        }
         tx.update(voucherRef, {
           redeemed: true,
           status: 'redeemed',
           redeemedBy: currentUser.id,
           redeemedAt: new Date().toISOString(),
         });
-        return amt;
+        return vData.amount as number;
       });
 
       await handleTopUp(redeemedAmount);
@@ -253,14 +291,16 @@ export const WalletPage: React.FC = () => {
           <h3 className="text-sm font-black uppercase tracking-wider text-white">
             Top Up Wallet
           </h3>
-          <button
-            type="button"
-            onClick={() => navigateTo('/api-settings')}
-            className="text-[11px] font-bold text-[#FACC15] hover:underline flex items-center gap-1 cursor-pointer"
-          >
-            <Settings className="w-3.5 h-3.5" />
-            <span>API Settings</span>
-          </button>
+          {isVerifiedAdmin && (
+            <button
+              type="button"
+              onClick={() => navigateTo('/api-settings')}
+              className="text-[11px] font-bold text-[#FACC15] hover:underline flex items-center gap-1 cursor-pointer"
+            >
+              <Settings className="w-3.5 h-3.5" />
+              <span>API Settings</span>
+            </button>
+          )}
         </div>
 
         {/* PayShap & OneVoucher Top-Up Options */}

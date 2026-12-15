@@ -67,8 +67,10 @@ export const ProfilePage: React.FC = () => {
 
   const roleLower = (currentUser?.role || '').toLowerCase();
   const isAdmin = Boolean(
+    firebaseUser &&
     isUserLoggedIn &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
+    isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+    isAuthorizedAdminEmail(currentUser?.email) &&
     localStorage.getItem('ub_admin_session') === 'true' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
   );

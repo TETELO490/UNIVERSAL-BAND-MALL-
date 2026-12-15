@@ -25,8 +25,7 @@ export const BottomNav: React.FC = () => {
 
   const isLoggedIn = Boolean(
     firebaseUser ||
-    (currentUser?.isRegistered && currentUser?.id !== 'guest_user') ||
-    localStorage.getItem('ub_admin_session') === 'true'
+    (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
 
   // Hide ONLY on dedicated full-screen auth / onboarding pages

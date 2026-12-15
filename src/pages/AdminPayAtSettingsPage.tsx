@@ -268,6 +268,10 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setSuccessMsg(null);
     try {
       const candidate = backendUrl.trim().replace(/\/+$/, '') || getActiveBackendOrigin();
+      if (!isValidPublicBackendUrl(candidate)) {
+        setErrorMsg('Enter a valid public HTTPS backend URL (without localhost or embedded credentials).');
+        return;
+      }
       const targetHealthUrl = `${candidate}/api/health`;
       const res = await fetch(targetHealthUrl, {
         method: 'GET',
@@ -864,7 +868,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                 <span>{testingCheckout ? 'Creating Test Payment Link...' : 'Test Create Payment Link (R10)'}</span>
               </button>
 
-              {testCheckoutLink && /^https:\/\//i.test(testCheckoutLink) && (
+              {testCheckoutLink && isSafeHttpsPaymentUrl(testCheckoutLink) && (
                 <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] space-y-1.5">
                   <div className="font-bold text-emerald-300">Pay@ E-Pay Checkout Link Created:</div>
                   <a

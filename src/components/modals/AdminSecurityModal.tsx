@@ -61,10 +61,9 @@ export const AdminSecurityModal: React.FC<AdminSecurityModalProps> = ({
 
   const hasVerifiedAdminForBypass = Boolean(
     BYPASS_FIVE_ADMIN_LOCKS &&
-      (pendingAdminAuthUser ||
+      ((pendingAdminAuthUser && isAuthorizedAdminEmail(pendingAdminAuthUser.email)) ||
         (auth?.currentUser &&
-          (isAuthorizedAdminEmail(auth.currentUser.email || undefined) ||
-            (currentUser?.role || '').toLowerCase() === 'admin')))
+          isAuthorizedAdminEmail(auth.currentUser.email || undefined)))
   );
 
   useEffect(() => {

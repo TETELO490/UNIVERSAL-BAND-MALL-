@@ -31,6 +31,7 @@ export const AddEventModal: React.FC = () => {
     tickets,
     selectedStoreId,
     currentUser,
+    firebaseUser,
     addNewEvent,
     updateEvent,
     editingEvent,
@@ -50,10 +51,13 @@ export const AddEventModal: React.FC = () => {
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
-  const isAdmin =
+  const isAdmin = Boolean(
     isRegisteredUser &&
-    has5LocksPassed &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
+      firebaseUser &&
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser?.email)
+  );
 
   const isEditing = Boolean(editingEvent);
 
@@ -378,7 +382,6 @@ export const AddEventModal: React.FC = () => {
 
   const isStaff =
     isAdmin ||
-    roleLower === 'admin' ||
     roleLower === 'promoter' ||
     roleLower === 'event organiser';
 

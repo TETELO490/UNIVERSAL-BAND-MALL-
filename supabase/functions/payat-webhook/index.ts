@@ -308,11 +308,12 @@ Deno.serve(async (req: Request) => {
 
   if (matchedTickets.size === 0 && merchantReference) {
     const safeRef = merchantReference.replace(/[^a-zA-Z0-9_-]/g, "");
-    if (safeRef.length >= 6) {
+    if (safeRef.replace(/[_-]/g, "").length >= 6) {
+      const escapedRef = safeRef.replace(/([%_\\])/g, "\\$1");
       const { data: byRef } = await supabase
         .from("tickets")
         .select("id, data")
-        .filter("data->>payshapReference", "ilike", `%${safeRef}%`)
+        .filter("data->>payshapReference", "ilike", `%${escapedRef}%`)
         .limit(5);
       for (const row of byRef || []) {
         matchedTickets.set(row.id, row.data);

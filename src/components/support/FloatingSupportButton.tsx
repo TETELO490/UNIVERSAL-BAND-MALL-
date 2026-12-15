@@ -21,16 +21,18 @@ export const FloatingSupportButton: React.FC = () => {
       (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
 
-  const roleLower = (currentUser?.role || '').toLowerCase();
   const has5LocksPassed =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
-  const isAdmin =
+  const isAdmin = Boolean(
     isUserLoggedIn &&
-    has5LocksPassed &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
+      firebaseUser &&
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser?.email)
+  );
 
   const unreadCount = isAdmin ? unreadAdminSupportCount : unreadCustomerSupportCount;
 

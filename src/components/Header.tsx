@@ -44,8 +44,9 @@ export const Header: React.FC = () => {
 
   const roleLower = (currentUser?.role || '').toLowerCase();
   const isAdmin = Boolean(
-    isLoggedIn &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
+    firebaseUser &&
+    isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+    isAuthorizedAdminEmail(currentUser?.email) &&
     localStorage.getItem('ub_admin_session') === 'true' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
   );

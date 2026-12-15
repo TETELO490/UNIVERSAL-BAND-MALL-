@@ -43,7 +43,13 @@ export const MyStoresModal: React.FC = () => {
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
-  const isAdmin = isUserLoggedIn && has5LocksPassed && (currentUser.role === 'Admin' || isAuthorizedAdminEmail(currentUser.email));
+  const isAdmin = Boolean(
+    firebaseUser &&
+      isUserLoggedIn &&
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser.email)
+  );
   const isPromoter = isUserLoggedIn && currentUser.role === 'Promoter';
 
   const [searchQuery, setSearchQuery] = useState('');

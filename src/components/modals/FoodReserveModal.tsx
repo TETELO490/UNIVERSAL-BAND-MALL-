@@ -64,6 +64,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
     paymentUrl: string;
     paymentKey?: string;
     sessionId?: string;
+    attachToken?: string;
     accountNumber?: string;
     expiresAt?: string;
     mode?: 'sandbox' | 'live';
@@ -80,6 +81,10 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
 
   // Handle searching the recipient
   const handleVerifyRecipient = async () => {
+    if (!currentUser?.isRegistered || !currentCustomerId || currentCustomerId === 'guest_user') {
+      setRecipientError('Please sign in with your registered account to look up a recipient.');
+      return;
+    }
     if (!otherPersonIdInput.trim()) {
       setRecipientError('Please enter the ID Number, Phone, or Customer ID of the recipient');
       return;
@@ -324,6 +329,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           paymentUrl: checkoutUrl,
           paymentKey,
           sessionId: paymentKey,
+          attachToken: data.attachToken,
           accountNumber: data.accountNumber,
           expiresAt: data.expiresAt,
           mode: resolvedMode,
@@ -907,6 +913,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           paymentUrl={payAtResult.paymentUrl}
           paymentKey={payAtResult.paymentKey}
           sessionId={payAtResult.sessionId}
+          attachToken={payAtResult.attachToken}
           accountNumber={payAtResult.accountNumber}
           expiresAt={payAtResult.expiresAt}
           mode={payAtResult.mode}

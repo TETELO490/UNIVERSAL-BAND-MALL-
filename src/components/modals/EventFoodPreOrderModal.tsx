@@ -81,6 +81,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
     paymentUrl: string;
     paymentKey?: string;
     sessionId?: string;
+    attachToken?: string;
     accountNumber?: string;
     expiresAt?: string;
     mode?: 'sandbox' | 'live';
@@ -462,6 +463,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
             paymentUrl: checkoutUrl,
             paymentKey,
             sessionId: paymentKey,
+            attachToken: data.attachToken,
             accountNumber: data.accountNumber,
             expiresAt: data.expiresAt,
             mode: resolvedMode,
@@ -1018,6 +1020,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
           paymentUrl={payAtResult.paymentUrl}
           paymentKey={payAtResult.paymentKey}
           sessionId={payAtResult.sessionId}
+          attachToken={payAtResult.attachToken}
           accountNumber={payAtResult.accountNumber}
           expiresAt={payAtResult.expiresAt}
           mode={payAtResult.mode}

@@ -43,6 +43,7 @@ export function isValidPublicBackendUrl(url?: string | null): boolean {
   if (!/^https:\/\/.+/i.test(clean)) return false;
   try {
     const parsed = new URL(clean);
+    if (parsed.username || parsed.password) return false;
     const host = parsed.hostname.toLowerCase();
     if (host === 'localhost' || host === '127.0.0.1') return false;
     return true;
@@ -56,6 +57,7 @@ export function isSafeHttpsPaymentUrl(url?: string | null): boolean {
   if (!clean) return false;
   try {
     const parsed = new URL(clean);
+    if (parsed.username || parsed.password) return false;
     if (parsed.protocol === 'https:') return true;
     if (
       typeof window !== 'undefined' &&

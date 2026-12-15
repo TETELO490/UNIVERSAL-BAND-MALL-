@@ -22,27 +22,49 @@ export const CustomerProfileViewPage: React.FC = () => {
   // Extract ID from route: e.g. /customer/9804155123088
   const customerIdParam = currentRoute.replace('/customer/', '').replace('/customer', '');
 
+  const isUserLoggedIn = Boolean(
+    firebaseUser || (currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user')
+  );
+  const roleLower = (currentUser?.role || '').toLowerCase();
+  const isVerifiedAdmin = Boolean(
+    firebaseUser &&
+      isUserVerifiedAdminSession(currentUser, firebaseUser.email)
+  );
+  const isStaffInspector = Boolean(
+    isUserLoggedIn &&
+      (isOrganizerOrVenueStaffRole(currentUser?.role) ||
+        roleLower === 'worker' ||
+        roleLower === 'staff' ||
+        roleLower === 'shop worker')
+  );
+  const cleanParamTrimmed = customerIdParam.trim();
+  const cleanDigits = cleanParamTrimmed.replace(/\D/g, '');
+  const ownPhoneDigits = String(currentUser?.phone || '').replace(/\D/g, '');
+  const isParamSelf = Boolean(
+    isUserLoggedIn &&
+      cleanParamTrimmed &&
+      (cleanParamTrimmed === currentUser.id ||
+        (currentUser.idNumber && cleanParamTrimmed === currentUser.idNumber) ||
+        (currentUser.customerQrId && cleanParamTrimmed === currentUser.customerQrId) ||
+        (cleanDigits.length >= 7 && ownPhoneDigits.length >= 7 && cleanDigits === ownPhoneDigits))
+  );
+  const canQueryDirectory = Boolean(isVerifiedAdmin || isStaffInspector || isParamSelf);
+
   useEffect(() => {
     const fetchProfile = async () => {
-      const cleanParam = customerIdParam.trim();
-      if (!cleanParam) {
+      if (!cleanParamTrimmed || !canQueryDirectory) {
         setCustomer(null);
         setLoading(false);
         return;
       }
       setLoading(true);
-      const res = await searchCustomerByIdOrPhone(cleanParam);
+      const res = await searchCustomerByIdOrPhone(cleanParamTrimmed);
       setCustomer(res);
       setLoading(false);
     };
     fetchProfile();
-  }, [customerIdParam]);
+  }, [cleanParamTrimmed, canQueryDirectory]);
 
-  const isUserLoggedIn = Boolean(
-    firebaseUser || (currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user')
-  );
-  const roleLower = (currentUser?.role || '').toLowerCase();
-  const isVerifiedAdmin = isUserVerifiedAdminSession(currentUser);
   const isSelf = Boolean(
     isUserLoggedIn &&
     customer &&
@@ -50,13 +72,7 @@ export const CustomerProfileViewPage: React.FC = () => {
       (currentUser.customerQrId && customer.customerQrId && currentUser.customerQrId === customer.customerQrId))
   );
   const canInspectCustomerProfile = Boolean(
-    isSelf ||
-    isVerifiedAdmin ||
-    (isUserLoggedIn &&
-      (isOrganizerOrVenueStaffRole(currentUser?.role) ||
-        roleLower === 'worker' ||
-        roleLower === 'staff' ||
-        roleLower === 'shop worker'))
+    isSelf || isVerifiedAdmin || isStaffInspector
   );
 
   // Keep variable available cleanly scoped to this verified user only
@@ -86,6 +102,21 @@ export const CustomerProfileViewPage: React.FC = () => {
 
       {loading ? (
         <div className="p-8 text-center text-gray-400 text-xs">Reading NFC Band credentials...</div>
+      ) : !canQueryDirectory || (customer && !canInspectCustomerProfile) ? (
+        <div className="bg-[#141414] border border-red-500/30 rounded-3xl p-8 text-center space-y-3">
+          <ShieldAlert className="w-12 h-12 text-red-400 mx-auto" />
+          <h3 className="text-base font-bold text-white">Private Customer Profile</h3>
+          <p className="text-xs text-gray-400 leading-relaxed">
+            For customer privacy, personal passes, phone numbers, and ID records can only be viewed by the account owner or authorized event/venue staff.
+          </p>
+          <button
+            type="button"
+            onClick={() => navigateTo('/')}
+            className="px-5 py-2.5 bg-[#FACC15] text-black font-black text-xs rounded-xl cursor-pointer"
+          >
+            Return Home
+          </button>
+        </div>
       ) : !customer ? (
         <div className="bg-[#141414] border border-white/10 rounded-3xl p-8 text-center space-y-3">
           <User className="w-12 h-12 text-gray-600 mx-auto" />
@@ -99,21 +130,6 @@ export const CustomerProfileViewPage: React.FC = () => {
             className="px-4 py-2 bg-[#FACC15] text-black font-black text-xs rounded-xl"
           >
             Return to Discovery
-          </button>
-        </div>
-      ) : !canInspectCustomerProfile ? (
-        <div className="bg-[#141414] border border-red-500/30 rounded-3xl p-8 text-center space-y-3">
-          <ShieldAlert className="w-12 h-12 text-red-400 mx-auto" />
-          <h3 className="text-base font-bold text-white">Private Customer Profile</h3>
-          <p className="text-xs text-gray-400 leading-relaxed">
-            For customer privacy, personal passes, phone numbers, and ID records can only be viewed by the account owner or authorized event/venue staff.
-          </p>
-          <button
-            type="button"
-            onClick={() => navigateTo('/')}
-            className="px-5 py-2.5 bg-[#FACC15] text-black font-black text-xs rounded-xl cursor-pointer"
-          >
-            Return Home
           </button>
         </div>
       ) : (

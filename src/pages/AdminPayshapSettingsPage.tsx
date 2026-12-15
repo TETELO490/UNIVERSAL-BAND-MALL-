@@ -55,16 +55,17 @@ export const AdminPayshapSettingsPage: React.FC = () => {
       (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
 
-  const roleLower = (currentUser?.role || '').toLowerCase();
   const has5LocksPassed =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
 
-  const isAdmin =
-    isUserLoggedIn &&
-    has5LocksPassed &&
-    (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email));
+  const isAdmin = Boolean(
+    firebaseUser &&
+      has5LocksPassed &&
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser?.email)
+  );
 
   const [payshapInput, setPayshapInput] = useState<string>(
     tymebankPayshapNumber || ''

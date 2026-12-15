@@ -313,6 +313,7 @@ async function startServer() {
 
   interface StoredPayAtSession {
     status: 'PAID' | 'FAILED' | 'CANCELLED' | 'EXPIRED' | 'PENDING' | 'OPEN';
+    userId?: string;
     reference: string;
     merchantReference: string;
     orderId?: string;
@@ -1307,6 +1308,7 @@ async function startServer() {
 
       const sessionEntry: StoredPayAtSession = {
         status: 'OPEN',
+        userId: caller?.id || undefined,
         reference: merchantReference,
         merchantReference,
         orderId: resolvedOrderId || merchantReference,
@@ -1663,23 +1665,45 @@ async function startServer() {
     }
   });
 
-  // Pay@ E-Pay API: Cancel active payment link (Authenticated callers only)
+  // Pay@ E-Pay API: Cancel active payment link (Owner, Admin, or valid session attachToken)
   app.post('/api/payat/cancel-payment', async (req, res) => {
     try {
-      const caller = await verifyCallerSession(req);
-      if (!caller) {
-        res.status(401).json({ success: false, error: 'Authentication required to cancel a payment link.' });
-        return;
-      }
-
-      const { paymentKey, mode } = req.body || {};
+      const { paymentKey, mode, attachToken } = req.body || {};
       const cleanKey = String(paymentKey || '').trim();
       if (!cleanKey) {
         res.status(400).json({ success: false, error: 'Missing paymentKey.' });
         return;
       }
 
-      const envConfig = await resolveEpayEnvironmentAsync(mode);
+      const caller = await verifyCallerSession(req);
+      const existing = payAtSessionStatuses.get(cleanKey);
+      const isOwner = Boolean(existing?.userId && caller?.id && existing.userId === caller.id);
+      const tokenValid = Boolean(
+        existing &&
+          verifyAttachToken(
+            String(attachToken || ''),
+            existing.paymentKey || cleanKey,
+            existing.merchantReference || ''
+          )
+      );
+
+      if (!caller && !tokenValid) {
+        res.status(401).json({ success: false, error: 'Authentication required to cancel a payment link.' });
+        return;
+      }
+      if (!caller?.isAdmin && !isOwner && !tokenValid) {
+        res.status(403).json({ success: false, error: 'You are not authorized to cancel this payment link.' });
+        return;
+      }
+
+      const resolvedMode = caller?.isAdmin
+        ? mode
+        : existing?.environment === 'staging'
+        ? 'sandbox'
+        : existing?.environment === 'production'
+        ? 'live'
+        : undefined;
+      const envConfig = await resolveEpayEnvironmentAsync(resolvedMode);
       const apiRes = await epayFetch(
         envConfig,
         `/epay-api/payment-links/${encodeURIComponent(cleanKey)}`,
@@ -1699,8 +1723,12 @@ async function startServer() {
       const mapped = mapPaymentStateToResult(apiJson);
       payAtSessionStatuses.set(cleanKey, {
         status: 'CANCELLED',
-        reference: mapped.reference || cleanKey,
-        merchantReference: mapped.reference || cleanKey,
+        userId: existing?.userId || caller?.id,
+        orderId: existing?.orderId,
+        ticketId: existing?.ticketId,
+        environment: existing?.environment,
+        reference: mapped.reference || existing?.merchantReference || cleanKey,
+        merchantReference: mapped.reference || existing?.merchantReference || cleanKey,
         paymentKey: cleanKey,
         updatedAt: new Date().toISOString(),
       });
@@ -1750,8 +1778,13 @@ async function startServer() {
         return;
       }
 
+      if (existing.ticketId && existing.ticketId !== cleanTicketId && !caller?.isAdmin) {
+        res.status(409).json({ success: false, error: 'Payment session is already attached to a different ticket.' });
+        return;
+      }
+
       let updated = false;
-      if (!existing.ticketId) {
+      if (!existing.ticketId || (caller?.isAdmin && existing.ticketId !== cleanTicketId)) {
         existing.ticketId = cleanTicketId;
         existing.updatedAt = new Date().toISOString();
         updated = true;
@@ -2050,11 +2083,12 @@ async function startServer() {
 
       if (matchedTickets.size === 0 && merchantReference) {
         const safeRef = merchantReference.replace(/[^a-zA-Z0-9_-]/g, '');
-        if (safeRef.length >= 6) {
+        if (safeRef.replace(/[_-]/g, '').length >= 6) {
+          const escapedRef = safeRef.replace(/([%_\\])/g, '\\$1');
           const { data: byRef } = await supabaseServerClient
             .from('tickets')
             .select('id, data')
-            .filter('data->>payshapReference', 'ilike', `%${safeRef}%`)
+            .filter('data->>payshapReference', 'ilike', `%${escapedRef}%`)
             .limit(5);
           for (const row of byRef || []) {
             matchedTickets.set(row.id, row.data);

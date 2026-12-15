@@ -574,13 +574,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const openEventFoodPreorder = (event: EventItem) => {
-    const role = (currentUser?.role || '').toLowerCase();
     const isRegisteredUser = Boolean(currentUser?.isRegistered && currentUser?.id && currentUser.id !== 'guest_user');
-    const isAdmin =
-      isRegisteredUser &&
-      (role === 'admin' || isAuthorizedAdminEmail(currentUser?.email)) &&
-      localStorage.getItem('ub_admin_session') === 'true' &&
-      sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
+    const isAdmin = Boolean(
+      firebaseUser &&
+        isRegisteredUser &&
+        isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+        isAuthorizedAdminEmail(currentUser?.email) &&
+        localStorage.getItem('ub_admin_session') === 'true' &&
+        sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
+    );
     const userHasTicket =
       isAdmin ||
       tickets.some(
@@ -1369,16 +1371,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // CRITICAL RULE 2: Admin session must NOT survive app exit, restart, or phone restart (unless 5-lock bypass is enabled).
     const hasStoredAdminSession =
       typeof window !== 'undefined' && localStorage.getItem('ub_admin_session') === 'true';
-    if (BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession && typeof window !== 'undefined') {
-      sessionStorage.setItem('ub_admin_5locks_passed', 'true');
-    }
-    const locksPassed =
-      typeof window !== 'undefined' &&
-      (sessionStorage.getItem('ub_admin_5locks_passed') === 'true' ||
-        (BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession));
-    if (!locksPassed && typeof window !== 'undefined') {
-      localStorage.removeItem('ub_admin_session');
-    }
 
     const isRegistered = localStorage.getItem('ub_has_registered') === 'true';
     const rawBal = localStorage.getItem('wallet_balance');
@@ -1390,17 +1382,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const parsed = JSON.parse(saved);
           if (parsed && parsed.email) {
             const clean = (parsed.email || '').toLowerCase().trim();
-            const isAdmin =
-              clean === 'admin@universalband.co.za' ||
-              clean === 'admin@universalband.co.za' ||
-              clean === 'admin@ub.co.za' ||
-              parsed.role === 'Admin' ||
-              parsed.role === 'admin' ||
-              isAuthorizedAdminEmail(clean);
+            const isAllowlistedAdmin = isAuthorizedAdminEmail(clean);
+            const hasForgedAdminRole =
+              !isAllowlistedAdmin && String(parsed.role || '').toLowerCase() === 'admin';
+
+            if (hasForgedAdminRole && typeof window !== 'undefined') {
+              localStorage.removeItem('ub_admin_session');
+              sessionStorage.removeItem('ub_admin_5locks_passed');
+            }
+
+            if (isAllowlistedAdmin && BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession && typeof window !== 'undefined') {
+              sessionStorage.setItem('ub_admin_5locks_passed', 'true');
+            }
+            const locksPassed =
+              typeof window !== 'undefined' &&
+              (sessionStorage.getItem('ub_admin_5locks_passed') === 'true' ||
+                (isAllowlistedAdmin && BYPASS_FIVE_ADMIN_LOCKS && hasStoredAdminSession));
+            if ((!locksPassed || !isAllowlistedAdmin) && typeof window !== 'undefined') {
+              localStorage.removeItem('ub_admin_session');
+            }
 
             // If account is admin, it MUST be logged out on fresh app open/restart.
-            // Admin must log in and unlock all 5 logs every time from scratch.
-            if (isAdmin && !locksPassed) {
+            // Admin must log in and unlock all 5 locks every time from scratch.
+            if (isAllowlistedAdmin && !locksPassed) {
               localStorage.removeItem('ub_admin_session');
               localStorage.removeItem('ub_user_profile');
               localStorage.removeItem('ub_has_registered');
@@ -1431,11 +1435,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 : storedBal;
 
             const resolvedQrId = resolveCustomerQrId(parsed.id, parsed.customerQrId);
+            const sanitizedRole = hasForgedAdminRole ? 'Customer' : (parsed.role || 'Customer');
             const hydratedProfile = {
               ...parsed,
               name: resolvedName,
               fullName: parsed.fullName && parsed.fullName !== 'New User' ? parsed.fullName : resolvedName,
-              role: parsed.role || 'Customer',
+              role: sanitizedRole,
               walletBalance: effectiveBal,
               customerQrId: resolvedQrId || undefined,
               isRegistered: true,
@@ -1444,6 +1449,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
         }
       } catch (e) {}
+    }
+
+    if (typeof window !== 'undefined') {
+      localStorage.removeItem('ub_admin_session');
+      sessionStorage.removeItem('ub_admin_5locks_passed');
     }
 
     // Default Customer / Guest State
@@ -1888,7 +1898,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             photo: u.photoURL || existingData?.photo || undefined,
           };
 
-          if (userRole === 'Admin' || isEmailAdmin(cleanEmail)) {
+          if (isEmailAdmin(cleanEmail)) {
             if (BYPASS_FIVE_ADMIN_LOCKS) {
               const adminProfile: UserProfile = {
                 ...gProfile,
@@ -4785,11 +4795,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
 
         const email = (user.email || userDocData?.email || '').toLowerCase().trim();
-        const isDocAdmin =
-          userDocData?.role === 'Admin' ||
-          userDocData?.role === 'admin' ||
-          userDocData?.isAdmin === true;
-        const isAdmin = isEmailAdmin(email) || isDocAdmin;
+        const isAdmin = Boolean(email && isEmailAdmin(email));
         if (isAdmin && email) {
           if (BYPASS_FIVE_ADMIN_LOCKS) {
             localStorage.setItem('ub_admin_session', 'true');
@@ -4810,11 +4816,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ? INITIAL_PROMOTERS.some((p) => p.email.toLowerCase() === email)
           : false;
 
+        const rawDocRole = userDocData?.role;
+        const sanitizedDocRole =
+          String(rawDocRole || '').toLowerCase() === 'admin' ? 'Customer' : (rawDocRole || 'Customer');
         const role = isAdmin
           ? 'Admin'
-          : (userDocData?.role === 'Promoter' || isKnownPromoter
+          : (sanitizedDocRole === 'Promoter' || isKnownPromoter
               ? 'Promoter'
-              : (userDocData?.role || 'Customer'));
+              : sanitizedDocRole);
 
         const isNonCustomerRole =
           role === 'Event Organiser' ||
@@ -5198,12 +5207,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           console.warn('Firestore user fetch notice:', dbErr);
         }
 
-        // Determine if account is an Admin
-        const isDocAdmin =
-          userDocData?.role === 'Admin' ||
-          userDocData?.role === 'admin' ||
-          (userDocData as any)?.isAdmin === true;
-        const isAdmin = isEmailAdmin(res.user.email || targetEmail) || isDocAdmin;
+        // Determine if account is an Admin strictly from the verified admin allowlist
+        const isAdmin = isEmailAdmin(res.user.email || targetEmail);
         if (isAdmin) {
           addAuthorizedAdminEmail(res.user.email || targetEmail);
           localStorage.removeItem('ub_admin_session');
@@ -5258,9 +5263,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const isKnownPromoter = INITIAL_PROMOTERS.some(
           (p) => p.email.toLowerCase() === targetEmail.toLowerCase().trim()
         );
+        const rawDocRole = userDocData?.role;
+        const sanitizedDocRole =
+          String(rawDocRole || '').toLowerCase() === 'admin' ? 'Customer' : (rawDocRole || 'Customer');
         const role = isAdmin
           ? 'Admin'
-          : (userDocData?.role === 'Promoter' || isKnownPromoter ? 'Promoter' : (userDocData?.role || 'Customer'));
+          : (sanitizedDocRole === 'Promoter' || isKnownPromoter ? 'Promoter' : sanitizedDocRole);
 
         const fallbackAdminName =
           targetEmail.toLowerCase().trim() === 'admin@universalband.co.za'
@@ -5454,7 +5462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (!user) return;
     const email = (user.email || pendingSecurityAuth?.targetEmail || '').toLowerCase().trim();
     let walletBal = pendingSecurityAuth?.walletBal ?? (user.walletBalance || 0);
-    const isAdmin = user.role === 'Admin' || isEmailAdmin(email) || pendingSecurityAuth?.isAdmin || false;
+    const isAdmin = Boolean(email && isEmailAdmin(email));
 
     if (isAdmin) {
       user.role = 'Admin';
@@ -5796,7 +5804,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           photo: u.photoURL || existingData?.photo || undefined,
         };
 
-        if (userRole === 'Admin' || isEmailAdmin(cleanEmail)) {
+        if (isEmailAdmin(cleanEmail)) {
           const adminProfile: UserProfile = {
             ...gProfile,
             role: 'Admin',
@@ -6213,8 +6221,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     itemData: Omit<MenuItem, 'id'>
   ): Promise<boolean> => {
     const roleLower = (currentUser.role || '').toLowerCase();
+    const isVerifiedAdmin = Boolean(
+      firebaseUser &&
+        isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+        isAuthorizedAdminEmail(currentUser.email) &&
+        localStorage.getItem('ub_admin_session') === 'true' &&
+        sessionStorage.getItem('ub_admin_5locks_passed') === 'true'
+    );
     const isOrganizerOrAdmin =
-      roleLower === 'admin' ||
+      isVerifiedAdmin ||
       roleLower === 'promoter' ||
       roleLower === 'event organiser' ||
       roleLower === 'organizer' ||

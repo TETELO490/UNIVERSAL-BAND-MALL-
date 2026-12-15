@@ -41,15 +41,14 @@ export const formatPhoneForViewer = (
   const clean = phone.trim();
   if (!clean) return 'Not provided';
 
-  const roleLower = (viewer?.role || '').toLowerCase();
   const hasVerifiedAdminVault =
     typeof window !== 'undefined' &&
     localStorage.getItem('ub_admin_session') === 'true' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true';
   const isAdmin = Boolean(
     forceIsAdmin ||
-    (hasVerifiedAdminVault &&
-      (roleLower === 'admin' || Boolean(viewer?.email && isAuthorizedAdminEmail(viewer.email))))
+      (hasVerifiedAdminVault &&
+        Boolean(viewer?.email && isAuthorizedAdminEmail(viewer.email)))
   );
 
   if (isAdmin) {

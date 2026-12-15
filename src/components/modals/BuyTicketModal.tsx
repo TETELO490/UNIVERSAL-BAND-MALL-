@@ -50,6 +50,7 @@ export const BuyTicketModal: React.FC = () => {
     paymentUrl: string;
     paymentKey?: string;
     sessionId?: string;
+    attachToken?: string;
     accountNumber?: string;
     expiresAt?: string;
     mode?: 'sandbox' | 'live';
@@ -341,6 +342,7 @@ export const BuyTicketModal: React.FC = () => {
           paymentUrl,
           paymentKey,
           sessionId: paymentKey,
+          attachToken: data.attachToken,
           accountNumber: data.accountNumber,
           expiresAt: data.expiresAt,
           mode: resolvedMode,
@@ -416,6 +418,7 @@ export const BuyTicketModal: React.FC = () => {
         paymentUrl={payAtResult.paymentUrl}
         paymentKey={payAtResult.paymentKey}
         sessionId={payAtResult.sessionId}
+        attachToken={payAtResult.attachToken}
         accountNumber={payAtResult.accountNumber}
         expiresAt={payAtResult.expiresAt}
         mode={payAtResult.mode}

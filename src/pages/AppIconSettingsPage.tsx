@@ -150,15 +150,17 @@ export const AppIconSettingsPage: React.FC = () => {
     firebaseUser ||
       (currentUser?.isRegistered && currentUser?.id !== 'guest_user')
   );
-  const roleLower = (currentUser?.role || '').toLowerCase();
   const has5LocksPassed =
     typeof window !== 'undefined' &&
     sessionStorage.getItem('ub_admin_5locks_passed') === 'true' &&
     localStorage.getItem('ub_admin_session') === 'true';
+
   const isAdmin = Boolean(
-    isUserLoggedIn &&
+    firebaseUser &&
+      isUserLoggedIn &&
       has5LocksPassed &&
-      (roleLower === 'admin' || isAuthorizedAdminEmail(currentUser?.email))
+      isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
+      isAuthorizedAdminEmail(currentUser?.email)
   );
 
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
