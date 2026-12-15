@@ -24,7 +24,7 @@ import {
 } from 'lucide-react';
 import { pickRealContact } from '../../utils/nativePermissions';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 export const BuyTicketModal: React.FC = () => {
   const {
@@ -232,7 +232,7 @@ export const BuyTicketModal: React.FC = () => {
           ? `${originBase}/checkout/failed?ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
           : undefined;
 
-        const res = await fetch(resolveApiUrl('/api/create-payment'), {
+        const res = await safeApiFetch('/api/create-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -293,7 +293,7 @@ export const BuyTicketModal: React.FC = () => {
 
         if (ticketId && (paymentKey || resolvedRef)) {
           await Promise.race([
-            fetch(resolveApiUrl('/api/payat/attach-ticket'), {
+            safeApiFetch('/api/payat/attach-ticket', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({

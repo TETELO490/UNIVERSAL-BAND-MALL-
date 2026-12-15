@@ -15,7 +15,7 @@ import {
   AlertTriangle,
   ShieldAlert,
 } from 'lucide-react';
-import { resolveApiUrl } from '../utils/apiHelper';
+import { safeApiFetch } from '../utils/apiHelper';
 
 export const CheckoutFailedPage: React.FC = () => {
   const { events, setSelectedBuyingEvent, navigateTo } = useApp();
@@ -88,7 +88,7 @@ export const CheckoutFailedPage: React.FC = () => {
     if (pendingOrder?.eventTitle) setEventTitle(String(pendingOrder.eventTitle));
 
     if (resolvedPaymentKey) {
-      fetch(resolveApiUrl('/api/payat/verify-payment'), {
+      safeApiFetch('/api/payat/verify-payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

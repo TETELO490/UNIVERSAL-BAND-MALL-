@@ -16,7 +16,9 @@ import {
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import {
-  resolveApiUrl,
+  DEFAULT_SUPABASE_FUNCTIONS_ORIGIN,
+  buildSupabaseFunctionHeaders,
+  safeApiFetch,
   setCachedBackendUrl,
   getActiveBackendOrigin,
   isValidPublicBackendUrl,
@@ -94,7 +96,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
   const loadDiagnostics = async (targetMode: 'sandbox' | 'live') => {
     try {
       const headers = await getAuthHeaders();
-      const res = await fetch(resolveApiUrl(`/api/payat/diagnostics?mode=${targetMode}`), { headers });
+      const res = await safeApiFetch(`/api/payat/diagnostics?mode=${targetMode}`, { headers });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.success) {
         setDiagnostics(data);
@@ -266,16 +268,24 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setSuccessMsg(null);
     try {
       const candidate = backendUrl.trim().replace(/\/+$/, '') || getActiveBackendOrigin();
-      const res = await fetch(`${candidate}/api/health`, { method: 'GET' });
+      const targetHealthUrl = `${candidate}/api/health`;
+      const res = await fetch(targetHealthUrl, {
+        method: 'GET',
+        headers: buildSupabaseFunctionHeaders(targetHealthUrl),
+      });
       const text = await res.text().catch(() => '');
       let json: any = null;
       try {
         json = text ? JSON.parse(text) : null;
       } catch {}
       if (!res.ok || !json?.ok) {
-        if (text.trim().startsWith('<!')) {
+        if (res.status === 404 && candidate.includes('supabase.co/functions/v1/')) {
           setErrorMsg(
-            `Backend URL (${candidate}) returned HTML/login redirect instead of JSON API. Deploy server.ts publicly (e.g. Render or Cloud Run) and paste that URL here.`
+            `Supabase Edge Function (${candidate}) returned 404 — run "supabase functions deploy payat-api" in your project folder first.`
+          );
+        } else if (text.trim().startsWith('<!')) {
+          setErrorMsg(
+            `Backend URL (${candidate}) returned HTML/login redirect instead of JSON API. Use the Supabase Edge Function URL (${DEFAULT_SUPABASE_FUNCTIONS_ORIGIN}) and deploy payat-api.`
           );
         } else {
           setErrorMsg(`Backend check returned HTTP ${res.status} from ${candidate}`);
@@ -283,7 +293,9 @@ export const AdminPayAtSettingsPage: React.FC = () => {
         return;
       }
       setCachedBackendUrl(candidate);
-      setSuccessMsg(`Public APK Backend reachable! (${candidate})`);
+      setSuccessMsg(
+        `Backend reachable! (${candidate}${json?.hasFixieProxy ? ' • Fixie Static IP active' : ''})`
+      );
     } catch (err: any) {
       setErrorMsg(err?.message || 'Could not reach the Backend URL.');
     } finally {
@@ -298,7 +310,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     try {
       await loadDiagnostics(mode);
       const headers = await getAuthHeaders();
-      const res = await fetch(resolveApiUrl(`/api/payat/networks?mode=${mode}`), { headers });
+      const res = await safeApiFetch(`/api/payat/networks?mode=${mode}`, { headers });
       const data = await res.json().catch(() => ({}));
       if (!res.ok || !data?.success) {
         setNetworks(null);
@@ -324,7 +336,7 @@ export const AdminPayAtSettingsPage: React.FC = () => {
     setTestCheckoutLink(null);
     try {
       const authHeaders = await getAuthHeaders();
-      const res = await fetch(resolveApiUrl('/api/payat/create-checkout'), {
+      const res = await safeApiFetch('/api/payat/create-checkout', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', ...authHeaders },
         body: JSON.stringify({
@@ -789,18 +801,30 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                 </div>
               </div>
               <p className="text-[10px] text-gray-400">
-                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code> in Supabase (Edge Functions → Secrets) as well. Never paste proxy credentials or private secrets into public database settings — keep <code className="text-amber-300">FIXIE_PROXY_URL</code> (or <code className="text-amber-300">FIXIE_URL</code>) strictly in server Secrets.
+                Put <code className="text-emerald-300">PAYAT_WEBHOOK_SECRET</code>, <code className="text-[#FACC15]">PAYAT_CLIENT_ID</code>, <code className="text-[#FACC15]">PAYAT_CLIENT_SECRET</code>, <code className="text-[#FACC15]">PAYAT_MERCHANT_ID</code>, and <code className="text-amber-300">FIXIE_PROXY_URL</code> in Supabase (Edge Functions → Secrets), then deploy <code className="text-emerald-300">payat-api</code> so both Web and Native APK route via Supabase + Fixie Static IP without needing Google AI Studio.
               </p>
             </div>
 
             <div className="pt-2 border-t border-white/10 space-y-2">
-              <label className="block text-xs font-bold text-gray-300">
-                Public Backend Server URL (Optional — for Android APK)
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="block text-xs font-bold text-gray-300">
+                  Supabase / Public Payment Server URL (Web &amp; Native APK)
+                </label>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBackendUrl(DEFAULT_SUPABASE_FUNCTIONS_ORIGIN);
+                    setCachedBackendUrl(DEFAULT_SUPABASE_FUNCTIONS_ORIGIN);
+                  }}
+                  className="px-2 py-0.5 rounded bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-[10px] font-bold text-emerald-300 cursor-pointer shrink-0"
+                >
+                  Use Supabase Edge Function
+                </button>
+              </div>
               <div className="flex gap-2">
                 <input
                   type="url"
-                  placeholder="https://your-deployed-app-url"
+                  placeholder={DEFAULT_SUPABASE_FUNCTIONS_ORIGIN}
                   value={backendUrl}
                   onChange={(e) => setBackendUrl(e.target.value)}
                   className="flex-1 bg-black/60 border border-white/15 focus:border-[#FACC15] rounded-xl px-3 py-2.5 text-xs text-white outline-none font-mono"
@@ -814,6 +838,9 @@ export const AdminPayAtSettingsPage: React.FC = () => {
                   {testingBackend ? 'Testing...' : 'Test URL'}
                 </button>
               </div>
+              <p className="text-[10px] text-gray-400">
+                Leave blank or set to <code className="text-emerald-300 break-all">{DEFAULT_SUPABASE_FUNCTIONS_ORIGIN}</code> to use Supabase Edge Functions with Fixie.
+              </p>
             </div>
 
             <div className="pt-1 space-y-2">

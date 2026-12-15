@@ -5,3 +5,7 @@ verify_jwt = false
 
 [functions.payat-webhook]
 verify_jwt = false
+
+[functions.payat-api]
+verify_jwt = false
+

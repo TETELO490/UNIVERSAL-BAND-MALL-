@@ -34,7 +34,7 @@ import {
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 import { PayAtWebViewModal } from '../modals/PayAtWebViewModal';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -466,7 +466,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           : undefined;
 
         try {
-          const res = await fetch(resolveApiUrl('/api/create-payment'), {
+          const res = await safeApiFetch('/api/create-payment', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

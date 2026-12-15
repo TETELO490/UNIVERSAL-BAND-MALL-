@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { ArrowLeft, Wallet, CreditCard, ExternalLink, ShieldCheck } from 'lucide-react';
 import { PayAtWebViewModal } from '../components/modals/PayAtWebViewModal';
 import { doc, getDoc, db } from '../supabase';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
   const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
@@ -67,7 +67,7 @@ export const PayshapTopUpPage: React.FC = () => {
         ? `${originBase}/checkout/failed?type=wallet_topup&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
         : undefined;
 
-      const res = await fetch(resolveApiUrl('/api/create-payment'), {
+      const res = await safeApiFetch('/api/create-payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

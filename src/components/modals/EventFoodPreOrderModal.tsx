@@ -34,7 +34,7 @@ import { isTicketPaid, isTicketWaitingPayment } from '../../utils/ticketStatus';
 import { doesUserPersonallyOwnTicket } from '../../utils/legacyCleanup';
 import { MealCustomizerModal } from './MealCustomizerModal';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface EventFoodPreOrderModalProps {
   event: EventItem | null;
@@ -394,7 +394,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
           : undefined;
 
         try {
-          const res = await fetch(resolveApiUrl('/api/create-payment'), {
+          const res = await safeApiFetch('/api/create-payment', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({

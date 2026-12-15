@@ -26,7 +26,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 export const PAYAT_BROADCAST_CHANNEL = 'ub_payat_channel';
 export const PAYAT_ACTIVE_MODAL_KEY = 'ub_payat_modal_active';
@@ -208,7 +208,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
     if (orderType === 'ticket' && orderDocId) params.set('ticketId', orderDocId);
     if (mode) params.set('mode', mode);
 
-    const res = await fetch(resolveApiUrl(`/api/check-payment-status?${params.toString()}`), {
+    const res = await safeApiFetch(`/api/check-payment-status?${params.toString()}`, {
       method: 'GET',
       cache: 'no-store',
     });
@@ -461,7 +461,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
           }
         } catch {}
 
-        await fetch(resolveApiUrl('/api/payat/cancel-payment'), {
+        await safeApiFetch('/api/payat/cancel-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...authHeader },
           body: JSON.stringify({ paymentKey: activeKey, mode }),

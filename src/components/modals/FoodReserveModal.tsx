@@ -22,7 +22,7 @@ import { doc, collection, setDoc, serverTimestamp, db } from '../../supabase';
 import confetti from 'canvas-confetti';
 import { resolveCustomerQrId } from '../../utils/customerQr';
 import { PayAtWebViewModal } from './PayAtWebViewModal';
-import { resolveApiUrl, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
 
 interface FoodReserveModalProps {
   item: MenuItemDoc;
@@ -266,7 +266,7 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           ? `${originBase}/checkout/failed?type=food_reservation&ref=${encodeURIComponent(orderNumber)}&amount=${amountInCents}`
           : undefined;
 
-        const res = await fetch(resolveApiUrl('/api/create-payment'), {
+        const res = await safeApiFetch('/api/create-payment', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({

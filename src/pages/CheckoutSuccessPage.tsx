@@ -25,7 +25,7 @@ import {
   ShoppingBag,
 } from 'lucide-react';
 import { Ticket, ReservationDoc } from '../types';
-import { resolveApiUrl } from '../utils/apiHelper';
+import { safeApiFetch } from '../utils/apiHelper';
 import { resolveCustomerQrId } from '../utils/customerQr';
 
 type CheckoutOrderType = 'ticket' | 'store_order' | 'food_preorder' | 'food_reservation' | 'wallet_topup';
@@ -88,7 +88,7 @@ export const CheckoutSuccessPage: React.FC = () => {
 
     let verifyData: any = null;
     try {
-      const vRes = await fetch(resolveApiUrl('/api/payat/verify-payment'), {
+      const vRes = await safeApiFetch('/api/payat/verify-payment', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
