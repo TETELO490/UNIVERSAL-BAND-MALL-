@@ -924,17 +924,31 @@ export const StoreDetailPage: React.FC = () => {
         </button>
 
         <div className="flex items-center gap-1.5 flex-wrap justify-end">
-          {/* Active Orders Profile ONE QR shortcut for Customer */}
+          {/* Active Orders shortcuts for Customer */}
           {activeCustomerOrders.length > 0 && (
-            <button
-              type="button"
-              onClick={() => navigateTo('/profile')}
-              className="inline-flex items-center gap-1 text-[11px] font-black text-white bg-[#0D47A1] hover:bg-blue-800 border border-blue-400/40 px-2.5 py-1 rounded-xl transition cursor-pointer shadow-sm"
-              title="Open My Profile ONE QR for collection"
-            >
-              <User className="w-3.5 h-3.5" />
-              <span>Show ONE QR ({activeCustomerOrders.length})</span>
-            </button>
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  setConfirmedOrder(activeCustomerOrders[0]);
+                  setIsSuccessModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 text-[11px] font-black text-black bg-emerald-400 hover:bg-emerald-300 px-2.5 py-1 rounded-xl transition cursor-pointer shadow-sm"
+                title="View what you paid for and collection code"
+              >
+                <Package className="w-3.5 h-3.5" />
+                <span>Paid ({activeCustomerOrders.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => navigateTo('/profile')}
+                className="inline-flex items-center gap-1 text-[11px] font-black text-white bg-[#0D47A1] hover:bg-blue-800 border border-blue-400/40 px-2.5 py-1 rounded-xl transition cursor-pointer shadow-sm"
+                title="Open My Profile ONE QR for collection"
+              >
+                <User className="w-3.5 h-3.5" />
+                <span>ONE QR</span>
+              </button>
+            </>
           )}
 
           {/* Store Cart Button */}
@@ -1038,6 +1052,52 @@ export const StoreDetailPage: React.FC = () => {
           </div>
         </div>
       </div>
+
+      {/* Customer's Paid Orders at this Store */}
+      {activeCustomerOrders.length > 0 && (
+        <div className="mb-4 space-y-2">
+          {activeCustomerOrders.map((ord) => (
+            <div
+              key={ord.id}
+              onClick={() => {
+                setConfirmedOrder(ord);
+                setIsSuccessModalOpen(true);
+              }}
+              className="bg-emerald-950/40 hover:bg-emerald-950/60 border border-emerald-500/40 rounded-2xl p-3.5 cursor-pointer transition space-y-2 shadow-md"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Package className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="text-xs font-black text-white truncate">
+                    Paid Order • {ord.orderNumber}
+                  </span>
+                </div>
+                <span className="text-[11px] font-black font-mono text-[#FACC15] shrink-0">
+                  Code: {ord.collectionMethod === 'DELIVERY' ? ord.deliveryPin || ord.collectionCode : ord.collectionCode}
+                </span>
+              </div>
+              {Array.isArray(ord.items) && ord.items.length > 0 && (
+                <div className="text-[11px] text-gray-200 space-y-0.5 pl-6">
+                  {ord.items.map((it, idx) => (
+                    <div key={`${it.id || it.name}-${idx}`} className="flex items-center justify-between gap-2">
+                      <span className="truncate">
+                        {(it.quantity || 1)}x {it.name}
+                      </span>
+                      <span className="font-mono text-emerald-300 shrink-0">
+                        R{(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              <div className="flex items-center justify-between text-[10px] text-emerald-300 font-bold pl-6 pt-1 border-t border-emerald-500/20">
+                <span>Tap to open Collection Pass</span>
+                <span className="font-mono text-white">Total: R{Number(ord.total || 0).toFixed(2)}</span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Shop Offline Warning Notice for Customers & Staff */}
       {!isShopOnline && (

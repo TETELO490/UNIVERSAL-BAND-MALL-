@@ -454,12 +454,15 @@ interface AppContextType {
     storeName: string;
     storeLocation?: string;
     storeOwnerId?: string;
+    customerId?: string;
+    customerQrId?: string;
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
     paymentMethod?: 'wallet' | 'card' | 'payat';
     walletAmountToDeduct?: number;
     customItems?: CartItem[];
+    keepCart?: boolean;
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
     deliveryAddress?: string;
@@ -1677,7 +1680,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (now - lastBackPressTimeRef.current < 2000) {
         void terminateAdminSession();
         try {
-          CapacitorApp.exitApp();
+          if (Capacitor.isNativePlatform()) {
+            CapacitorApp.exitApp();
+          } else {
+            window.close();
+          }
         } catch {
           try {
             (navigator as any).app?.exitApp?.();
@@ -1700,11 +1707,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     let capacitorListener: any = null;
     try {
-      CapacitorApp.addListener('backButton', () => {
-        handleBackPress();
-      }).then((listener) => {
-        capacitorListener = listener;
-      });
+      if (Capacitor.isNativePlatform()) {
+        CapacitorApp.addListener('backButton', () => {
+          handleBackPress();
+        }).then((listener) => {
+          capacitorListener = listener;
+        });
+      }
     } catch {}
 
     return () => {
@@ -3108,44 +3117,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nowIso = new Date().toISOString();
     const updates: Partial<Ticket> = {
       paymentStatus: status,
+      status: 'valid',
       paidAt: nowIso,
       ...(refText ? { payshapReference: refText } : {}),
       ...(smsText ? { verifiedSmsText: smsText } : {}),
     };
 
-    let updatedTicket: Ticket | null = null;
-    const nextTickets = tickets.map((t) => {
-      if (t.id === ticketId || t.ticketId === ticketId) {
-        updatedTicket = { ...t, ...updates };
-        return updatedTicket;
+    let targetEventId = '';
+    let newPaidSoldCount = 0;
+
+    setTickets((prev) => {
+      let updatedTicket: Ticket | null = null;
+      const nextTickets = prev.map((t) => {
+        if (t.id === ticketId || t.ticketId === ticketId) {
+          updatedTicket = { ...t, ...updates };
+          return updatedTicket;
+        }
+        return t;
+      });
+
+      if (updatedTicket && isTicketPaid(updatedTicket)) {
+        targetEventId = (updatedTicket as Ticket).eventId || '';
+        if (targetEventId) {
+          newPaidSoldCount = nextTickets
+            .filter((t) => t.eventId === targetEventId && isTicketPaid(t))
+            .reduce((sum, t) => sum + getTicketQuantity(t), 0);
+        }
       }
-      return t;
+      return nextTickets;
     });
-    setTickets(nextTickets);
 
-    if (updatedTicket && isTicketPaid(updatedTicket)) {
+    if (targetEventId) {
+      setEvents((prev) => {
+        const nextEvents = prev.map((ev) =>
+          ev.id === targetEventId ? { ...ev, ticketsSold: newPaidSoldCount } : ev
+        );
+        try {
+          localStorage.setItem('ub_local_events', JSON.stringify(nextEvents));
+        } catch {}
+        return nextEvents;
+      });
 
-      // Payment just got approved -> sync event's ticketsSold strictly from approved PAID tickets
-      const targetEventId = (updatedTicket as Ticket).eventId;
-      if (targetEventId) {
-        const newPaidSoldCount = nextTickets
-          .filter((t) => t.eventId === targetEventId && isTicketPaid(t))
-          .reduce((sum, t) => sum + getTicketQuantity(t), 0);
-
-        setEvents((prev) => {
-          const nextEvents = prev.map((ev) =>
-            ev.id === targetEventId ? { ...ev, ticketsSold: newPaidSoldCount } : ev
-          );
-          try {
-            localStorage.setItem('ub_local_events', JSON.stringify(nextEvents));
-          } catch {}
-          return nextEvents;
-        });
-
-        updateDoc(doc(db, 'events', targetEventId), {
-          ticketsSold: newPaidSoldCount,
-        }).catch((e) => console.warn('Could not sync ticketsSold on event:', e));
-      }
+      updateDoc(doc(db, 'events', targetEventId), {
+        ticketsSold: newPaidSoldCount,
+      }).catch((e) => console.warn('Could not sync ticketsSold on event:', e));
     }
 
     if (isFirestoreQuotaExceeded()) {
@@ -6866,12 +6881,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     storeName: string;
     storeLocation?: string;
     storeOwnerId?: string;
+    customerId?: string;
+    customerQrId?: string;
     customerPhone: string;
     customerName?: string;
     collectionDate: 'Today' | string;
     paymentMethod?: 'wallet' | 'card' | 'payat';
     walletAmountToDeduct?: number;
     customItems?: CartItem[];
+    keepCart?: boolean;
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
     deliveryAddress?: string;
@@ -6883,7 +6901,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     storeLng?: number;
     gpsAccuracy?: number;
   }): Promise<{ success: boolean; order?: MallOrder; error?: string }> => {
-    const { storeId, storeName, storeLocation, storeOwnerId, customerPhone, customerName, collectionDate, paymentMethod: orderPaymentMethod, walletAmountToDeduct, customItems, eventId, checkoutType, deliveryAddress, deliveryPhone, deliveryFee, deliveryLat, deliveryLng, storeLat, storeLng, gpsAccuracy } = params;
+    const {
+      storeId,
+      storeName,
+      storeLocation,
+      storeOwnerId,
+      customerId: paramCustomerId,
+      customerQrId: paramCustomerQrId,
+      customerPhone,
+      customerName,
+      collectionDate,
+      paymentMethod: orderPaymentMethod,
+      walletAmountToDeduct,
+      customItems,
+      keepCart,
+      eventId,
+      checkoutType,
+      deliveryAddress,
+      deliveryPhone,
+      deliveryFee,
+      deliveryLat,
+      deliveryLng,
+      storeLat,
+      storeLng,
+      gpsAccuracy,
+    } = params;
 
     // Check if event has passed (if it's an event-linked order)
     if (eventId) {
@@ -6894,12 +6936,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     // 0. Check if there is any phone online from this shop
-    const isShopOnline = checkIsStoreOnline(storeId);
-    if (!isShopOnline) {
-      return {
-        success: false,
-        error: `Sales Paused: No staff or owner phone from "${storeName}" is currently online to see and prepare orders. To ensure your order is fulfilled, orders cannot be placed while the shop is offline.`,
-      };
+    // Note: never drop an already-verified Pay@ Gateway payment if store presence is offline or not yet hydrated.
+    if (orderPaymentMethod !== 'payat') {
+      const isShopOnline = checkIsStoreOnline(storeId);
+      if (!isShopOnline) {
+        return {
+          success: false,
+          error: `Sales Paused: No staff or owner phone from "${storeName}" is currently online to see and prepare orders. To ensure your order is fulfilled, orders cannot be placed while the shop is offline.`,
+        };
+      }
     }
 
     // 1. Mandatory phone number check
@@ -6954,7 +6999,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const isTodayCollection = collectionDate === 'Today' || collectionDate.toLowerCase().includes('today');
 
     const resolvedCustomerName = customerName?.trim() || currentUser?.name || currentUser?.fullName || 'Customer';
-    const custQrId = resolveCustomerQrId(currentUser?.id, currentUser?.customerQrId);
+    const effectiveCustomerId =
+      currentUser?.id && currentUser.id !== 'guest_user'
+        ? currentUser.id
+        : paramCustomerId && paramCustomerId !== 'guest_user'
+        ? paramCustomerId
+        : currentUser?.id || `guest_${Date.now()}`;
+    const custQrId = resolveCustomerQrId(
+      effectiveCustomerId && effectiveCustomerId !== 'guest_user' ? effectiveCustomerId : undefined,
+      paramCustomerQrId || currentUser?.customerQrId
+    );
 
     const hostStore = stores.find((s) => s.id === storeId);
     const resolvedStoreLat = typeof storeLat === 'number' && Number.isFinite(storeLat)
@@ -6983,7 +7037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       vendorName: hostStore?.name || storeName,
       eventId: eventId || undefined,
       eventName: linkedEvent?.title || undefined,
-      customerId: currentUser?.id || `guest_${Date.now()}`,
+      customerId: effectiveCustomerId,
       customerName: resolvedCustomerName,
       customerPhone: cleanPhone,
       customerQrId: custQrId || undefined,
@@ -7118,8 +7172,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       } catch (e) {}
     }
 
-    // 7. Clear cart for this store (if using regular store cart)
-    if (!customItems) {
+    // 7. Clear cart for this store (if using regular store cart or unless keepCart is true)
+    if (!keepCart && !eventId) {
       clearCart(storeId);
     }
     setActivePickupOrder(newOrder);

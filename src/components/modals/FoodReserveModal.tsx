@@ -920,6 +920,14 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
           eventTitle={store.name}
           ticketTier={`${quantity}x ${item.name}`}
           attendeeName={payAtResult.reservationPayload.customerName}
+          paidItems={[
+            {
+              name: item.name,
+              quantity,
+              price: totalPrice,
+            },
+          ]}
+          collectionCode={payAtResult.reservationPayload?.collectionCode}
           successHeading="Reservation Confirmed!"
           successActionLabel="View Reservation Pass"
           onPaymentSuccess={async () => {

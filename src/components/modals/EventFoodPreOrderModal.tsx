@@ -235,7 +235,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
   }) => {
     if (!userTicket) {
       setErrorMessage('Event ticket could not be verified.');
-      return false;
+      return null;
     }
 
     const orderRes = await createMallOrder({
@@ -254,7 +254,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
 
     if (!orderRes.success || !orderRes.order) {
       setErrorMessage(orderRes.error || 'Failed to place event food pre-order.');
-      return false;
+      return null;
     }
 
     try {
@@ -305,7 +305,7 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
 
     setSuccessOrder(orderRes.order);
     setEventCart({});
-    return true;
+    return orderRes.order;
   };
 
   const handlePreOrderCheckout = async (e: React.FormEvent) => {
@@ -445,6 +445,11 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
                 storeName,
                 storeLocation: event.location || 'Event Grounds',
                 ticketId: userTicket?.id || '',
+                customerId: currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+                customerQrId: resolveCustomerQrId(
+                  currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined,
+                  currentUser?.customerQrId
+                ) || undefined,
                 customItems,
                 cleanPhone,
                 cleanName,
@@ -1027,12 +1032,18 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
           eventTitle={event.title}
           ticketTier={payAtResult.preorderedItemsSummary}
           attendeeName={payAtResult.cleanName}
+          paidItems={payAtResult.customItems.map((ci) => ({
+            name: ci.name,
+            quantity: ci.quantity || 1,
+            price: ci.price * (ci.quantity || 1),
+            details: ci.removedIngredients?.length ? `No ${ci.removedIngredients.join(', ')}` : undefined,
+          }))}
           successHeading="Pre-Order Confirmed!"
           successActionLabel="View Pre-Order Receipt"
           onPaymentSuccess={async () => {
             if (payAtOrderFinalizedRef.current) return;
             payAtOrderFinalizedRef.current = true;
-            const ok = await finalizePreOrderAfterPayment({
+            const createdOrder = await finalizePreOrderAfterPayment({
               customItems: payAtResult.customItems,
               cleanPhone: payAtResult.cleanPhone,
               cleanName: payAtResult.cleanName,
@@ -1040,10 +1051,15 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
               walletAmountToDeduct: payAtResult.walletDeduction,
               preorderedItemsSummary: payAtResult.preorderedItemsSummary,
             });
-            try {
-              localStorage.removeItem('ub_pending_payat_order');
-            } catch {}
-            if (!ok) {
+            if (createdOrder) {
+              try {
+                localStorage.removeItem('ub_pending_payat_order');
+              } catch {}
+              return {
+                collectionCode: createdOrder.collectionCode,
+                orderNumber: createdOrder.orderNumber,
+              };
+            } else {
               payAtOrderFinalizedRef.current = false;
             }
           }}

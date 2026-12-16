@@ -21,6 +21,7 @@ import {
   Plus,
   Minus,
   User,
+  Package,
 } from 'lucide-react';
 import { MallOrderSuccessModal } from '../components/mall/MallOrderSuccessModal';
 import { StoreCartDrawer } from '../components/mall/StoreCartDrawer';
@@ -38,8 +39,13 @@ export const FoodDrinksPage: React.FC = () => {
     totalCartCount,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'cart' | 'food' | 'drink'>(() => {
-    return totalCartCount > 0 ? 'cart' : 'food';
+  const [activeTab, setActiveTab] = useState<'orders' | 'cart' | 'food' | 'drink'>(() => {
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname;
+      if (p === '/orders') return 'orders';
+      if (p === '/cart') return totalCartCount > 0 ? 'cart' : 'orders';
+    }
+    return totalCartCount > 0 ? 'cart' : 'orders';
   });
 
   const [reservations, setReservations] = useState<(ReservationDoc & { id: string })[]>([]);
@@ -95,6 +101,28 @@ export const FoodDrinksPage: React.FC = () => {
 
     return () => unsub();
   }, [currentId, currentIdNum, currentUser?.phone, currentUser?.customerQrId]);
+
+  // All store & event orders belonging to current user (Collection & Delivery)
+  const myMallOrders = useMemo(() => {
+    if (!currentId && !currentUser?.phone) return [];
+    return mallOrders
+      .filter((o) => doesUserOwnMallOrder(o, currentUser))
+      .sort((a, b) => new Date(b.paidAt || 0).getTime() - new Date(a.paidAt || 0).getTime());
+  }, [mallOrders, currentId, currentUser]);
+
+  const filteredMallOrders = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return myMallOrders;
+    return myMallOrders.filter((ord) => {
+      const storeMatch = (ord.storeName || '').toLowerCase().includes(q);
+      const orderMatch = (ord.orderNumber || '').toLowerCase().includes(q);
+      const codeMatch = (ord.collectionCode || '').toLowerCase().includes(q);
+      const itemMatch = Array.isArray(ord.items)
+        ? ord.items.some((it) => (it.name || '').toLowerCase().includes(q))
+        : false;
+      return storeMatch || orderMatch || codeMatch || itemMatch;
+    });
+  }, [myMallOrders, searchQuery]);
 
   // Customer's active delivery orders (strictly owned by current user)
   const activeCustomerDeliveries = useMemo(() => {
@@ -251,22 +279,45 @@ export const FoodDrinksPage: React.FC = () => {
         </div>
       )}
 
-      {/* 3 TABS: [ CART ] | [ FOOD RESERVED ] | [ DRINKS RESERVED ] */}
-      <div className="grid grid-cols-3 gap-1.5 p-1.5 bg-[#141414] rounded-2xl border border-white/10 mb-4 shadow-inner">
+      {/* 4 TABS: [ ORDERS ] | [ CART ] | [ FOOD ] | [ DRINKS ] */}
+      <div className="grid grid-cols-4 gap-1 p-1.5 bg-[#141414] rounded-2xl border border-white/10 mb-4 shadow-inner">
+        {/* PAID ORDERS TAB */}
+        <button
+          type="button"
+          onClick={() => setActiveTab('orders')}
+          className={`py-2.5 px-1.5 rounded-xl font-black text-[11px] flex items-center justify-center gap-1 transition-all duration-200 cursor-pointer ${
+            activeTab === 'orders'
+              ? 'bg-[#FACC15] text-black shadow-lg shadow-yellow-400/20 scale-[1.02]'
+              : 'text-gray-400 hover:text-white bg-transparent hover:bg-white/5'
+          }`}
+        >
+          <Package className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'orders' ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          <span>ORDERS</span>
+          <span
+            className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
+              activeTab === 'orders'
+                ? 'bg-black text-[#FACC15]'
+                : 'bg-white/10 text-gray-400'
+            }`}
+          >
+            {myMallOrders.length}
+          </span>
+        </button>
+
         {/* CART TAB */}
         <button
           type="button"
           onClick={() => setActiveTab('cart')}
-          className={`py-3 px-2 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer ${
+          className={`py-2.5 px-1.5 rounded-xl font-black text-[11px] flex items-center justify-center gap-1 transition-all duration-200 cursor-pointer ${
             activeTab === 'cart'
               ? 'bg-[#FACC15] text-black shadow-lg shadow-yellow-400/20 scale-[1.02]'
               : 'text-gray-400 hover:text-white bg-transparent hover:bg-white/5'
           }`}
         >
-          <ShoppingBag className={`w-3.5 h-3.5 ${activeTab === 'cart' ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          <ShoppingBag className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'cart' ? 'stroke-[2.5]' : 'stroke-2'}`} />
           <span>CART</span>
           <span
-            className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ml-0.5 ${
+            className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
               activeTab === 'cart'
                 ? 'bg-black text-[#FACC15]'
                 : 'bg-white/10 text-gray-400'
@@ -280,16 +331,16 @@ export const FoodDrinksPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('food')}
-          className={`py-3 px-2 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer ${
+          className={`py-2.5 px-1.5 rounded-xl font-black text-[11px] flex items-center justify-center gap-1 transition-all duration-200 cursor-pointer ${
             activeTab === 'food'
               ? 'bg-[#FACC15] text-black shadow-lg shadow-yellow-400/20 scale-[1.02]'
               : 'text-gray-400 hover:text-white bg-transparent hover:bg-white/5'
           }`}
         >
-          <Utensils className={`w-3.5 h-3.5 ${activeTab === 'food' ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          <Utensils className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'food' ? 'stroke-[2.5]' : 'stroke-2'}`} />
           <span>FOOD</span>
           <span
-            className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ml-0.5 ${
+            className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
               activeTab === 'food'
                 ? 'bg-black text-[#FACC15]'
                 : 'bg-white/10 text-gray-400'
@@ -303,16 +354,16 @@ export const FoodDrinksPage: React.FC = () => {
         <button
           type="button"
           onClick={() => setActiveTab('drink')}
-          className={`py-3 px-2 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all duration-200 cursor-pointer ${
+          className={`py-2.5 px-1.5 rounded-xl font-black text-[11px] flex items-center justify-center gap-1 transition-all duration-200 cursor-pointer ${
             activeTab === 'drink'
               ? 'bg-[#FACC15] text-black shadow-lg shadow-yellow-400/20 scale-[1.02]'
               : 'text-gray-400 hover:text-white bg-transparent hover:bg-white/5'
           }`}
         >
-          <Wine className={`w-3.5 h-3.5 ${activeTab === 'drink' ? 'stroke-[2.5]' : 'stroke-2'}`} />
+          <Wine className={`w-3.5 h-3.5 shrink-0 ${activeTab === 'drink' ? 'stroke-[2.5]' : 'stroke-2'}`} />
           <span>DRINKS</span>
           <span
-            className={`text-[10px] px-1.5 py-0.5 rounded-full font-bold ml-0.5 ${
+            className={`text-[9px] px-1.5 py-0.5 rounded-full font-bold ${
               activeTab === 'drink'
                 ? 'bg-black text-[#FACC15]'
                 : 'bg-white/10 text-gray-400'
@@ -322,6 +373,159 @@ export const FoodDrinksPage: React.FC = () => {
           </span>
         </button>
       </div>
+
+      {/* ORDERS TAB CONTENT (ALL PAID STORE & EVENT ORDERS) */}
+      {activeTab === 'orders' && (
+        <div className="space-y-4 animate-in fade-in duration-200">
+          {/* Search Bar */}
+          {myMallOrders.length > 0 && (
+            <div className="relative flex items-center">
+              <Search className="w-4 h-4 text-gray-400 absolute left-3.5 pointer-events-none" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search paid orders by store, item or code..."
+                className="w-full bg-[#141414] hover:bg-[#181818] focus:bg-[#181818] border border-white/10 focus:border-[#FACC15] text-white text-xs rounded-xl pl-10 pr-9 py-3 transition placeholder:text-gray-500 focus:outline-none shadow-sm font-medium"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery('')}
+                  className="absolute right-2.5 text-gray-400 hover:text-white p-1 rounded-md transition cursor-pointer"
+                  title="Clear search"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+          )}
+
+          {filteredMallOrders.length === 0 ? (
+            <div className="bg-[#141414] rounded-3xl p-8 border border-white/5 text-center shadow-lg my-6">
+              <div className="w-16 h-16 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-center mx-auto mb-3.5">
+                <Package className="w-8 h-8 text-gray-500" />
+              </div>
+              <h3 className="text-white font-black text-base mb-1">
+                {searchQuery.trim() ? `No Orders matching "${searchQuery}"` : 'No Paid Store Orders Yet'}
+              </h3>
+              <p className="text-gray-400 text-xs max-w-xs mx-auto mb-5">
+                Once you pay for items from any Universal Band store, your paid order, items list, and collection code appear here.
+              </p>
+              <button
+                type="button"
+                onClick={() => navigateTo('/menu')}
+                className="bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold px-5 py-2.5 rounded-xl text-xs inline-flex items-center gap-1.5 shadow-md shadow-yellow-400/20 transition cursor-pointer"
+              >
+                <span>Browse Stores & Menu</span>
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="space-y-3.5">
+              {filteredMallOrders.map((ord) => {
+                const isDelivery = ord.collectionMethod === 'DELIVERY';
+                const isCollected = ord.status === 'collected' || ord.status === 'delivered';
+                const isReady = ord.status === 'ready_for_pickup';
+                const orderItems = Array.isArray(ord.items) ? ord.items : [];
+                const statusLabel = isCollected
+                  ? isDelivery
+                    ? 'DELIVERED'
+                    : 'COLLECTED'
+                  : isReady
+                  ? isDelivery
+                    ? 'READY FOR DRIVER'
+                    : 'READY FOR PICKUP'
+                  : ord.status === 'out_for_delivery' || ord.status === 'collected_by_driver'
+                  ? 'ON THE WAY'
+                  : 'PAID • PREPARING';
+
+                return (
+                  <div
+                    key={ord.id}
+                    onClick={() => setSelectedMallOrder(ord)}
+                    className="bg-[#161616] hover:bg-[#1C1C1C] rounded-2xl border border-white/10 hover:border-[#FACC15]/50 p-4 shadow-xl transition cursor-pointer space-y-3"
+                  >
+                    <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-white/10">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <StoreIcon className="w-3.5 h-3.5 text-[#FACC15] shrink-0" />
+                          <h3 className="text-sm font-black text-white truncate">{ord.storeName}</h3>
+                        </div>
+                        <p className="text-[10px] text-gray-400 font-mono mt-0.5">
+                          {ord.orderNumber} • {isDelivery ? 'Delivery' : `Pickup (${ord.collectionDate || 'Today'})`}
+                        </p>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <span
+                          className={`inline-block text-[9px] font-black uppercase px-2 py-0.5 rounded-full border ${
+                            isCollected
+                              ? 'bg-blue-950/80 text-blue-300 border-blue-500/40'
+                              : isReady
+                              ? 'bg-emerald-950/80 text-emerald-300 border-emerald-500/40'
+                              : 'bg-yellow-950/80 text-[#FACC15] border-[#FACC15]/40'
+                          }`}
+                        >
+                          {statusLabel}
+                        </span>
+                        <div className="text-sm font-black text-[#FACC15] font-mono mt-1">
+                          R{Number(ord.total || 0).toFixed(2)}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Itemized Items Paid For */}
+                    <div className="space-y-1.5 bg-black/40 border border-white/5 rounded-xl p-2.5">
+                      <span className="text-[10px] font-black uppercase tracking-wider text-gray-400 block">
+                        Items Paid For ({orderItems.reduce((s, i) => s + (i.quantity || 1), 0)})
+                      </span>
+                      {orderItems.length > 0 ? (
+                        <div className="space-y-1">
+                          {orderItems.map((it, idx) => (
+                            <div key={`${it.id || it.name}-${idx}`} className="flex items-start justify-between gap-2 text-xs">
+                              <div className="min-w-0">
+                                <span className="font-bold text-white">
+                                  {(it.quantity || 1) > 1 ? `${it.quantity}x ` : '1x '}
+                                  {it.name}
+                                </span>
+                                {Array.isArray(it.removedIngredients) && it.removedIngredients.length > 0 && (
+                                  <span className="block text-[10px] text-rose-300">
+                                    No {it.removedIngredients.join(', ')}
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono text-gray-300 shrink-0">
+                                R{(Number(it.price || 0) * Number(it.quantity || 1)).toFixed(2)}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      ) : (
+                        <p className="text-xs text-gray-400">Paid store order</p>
+                      )}
+                    </div>
+
+                    {/* Collection Code / View Pass Footer */}
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <div className="text-[11px] font-mono text-gray-300">
+                        {isDelivery ? 'Delivery PIN: ' : 'Collection Code: '}
+                        <strong className="text-[#FACC15] tracking-wider">
+                          {isDelivery ? ord.deliveryPin || ord.collectionCode || '—' : ord.collectionCode || '—'}
+                        </strong>
+                      </div>
+                      <span className="inline-flex items-center gap-1 text-[11px] font-black text-black bg-[#FACC15] px-3 py-1 rounded-xl">
+                        <span>View Pass</span>
+                        <ChevronRight className="w-3.5 h-3.5" />
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
 
       {/* CART TAB CONTENT */}
       {activeTab === 'cart' && (
@@ -476,7 +680,7 @@ export const FoodDrinksPage: React.FC = () => {
       )}
 
       {/* FOOD & DRINKS RESERVED TABS CONTENT */}
-      {activeTab !== 'cart' && (
+      {(activeTab === 'food' || activeTab === 'drink') && (
         <div className="space-y-4 animate-in fade-in duration-200">
           {/* SEARCH BAR */}
           <div className="mb-4 space-y-2.5">

@@ -32,6 +32,13 @@ export const PAYAT_BROADCAST_CHANNEL = 'ub_payat_channel';
 export const PAYAT_ACTIVE_MODAL_KEY = 'ub_payat_modal_active';
 export const PAYAT_RETURN_SIGNAL_KEY = 'ub_payat_return_signal';
 
+export interface PayAtPaidItemSummary {
+  name: string;
+  quantity?: number;
+  price?: number;
+  details?: string;
+}
+
 export interface PayAtWebViewModalProps {
   isOpen: boolean;
   orderDocId: string;
@@ -48,9 +55,14 @@ export interface PayAtWebViewModalProps {
   expiresAt?: string;
   mode?: 'sandbox' | 'live';
   orderType?: 'ticket' | 'store_order' | 'food_preorder' | 'food_reservation' | 'wallet_topup';
+  paidItems?: PayAtPaidItemSummary[];
+  collectionCode?: string;
   successHeading?: string;
   successActionLabel?: string;
-  onPaymentSuccess?: () => void | Promise<void>;
+  onPaymentSuccess?: () =>
+    | void
+    | { collectionCode?: string; orderNumber?: string; deliveryPin?: string }
+    | Promise<void | { collectionCode?: string; orderNumber?: string; deliveryPin?: string }>;
   onViewTicket?: () => void;
   onClose: () => void;
 }
@@ -92,6 +104,10 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
   attachToken,
   mode,
   orderType = 'ticket',
+  paidItems,
+  collectionCode,
+  successHeading,
+  successActionLabel,
   onPaymentSuccess,
   onViewTicket,
   onClose,
@@ -106,6 +122,11 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [verifiedTxId, setVerifiedTxId] = useState<string | null>(null);
   const [verifiedNetwork, setVerifiedNetwork] = useState<string | null>(null);
+  const [confirmedMeta, setConfirmedMeta] = useState<{
+    collectionCode?: string;
+    orderNumber?: string;
+    deliveryPin?: string;
+  } | null>(null);
 
   const approvedTriggeredRef = useRef(false);
   const verifyingLockRef = useRef(false);
@@ -131,6 +152,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
     setStatusMessage(null);
     setVerifiedTxId(null);
     setVerifiedNetwork(null);
+    setConfirmedMeta(null);
     approvedTriggeredRef.current = false;
     verifyingLockRef.current = false;
   }, [isOpen, paymentUrl, orderNumber]);
@@ -188,7 +210,10 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
 
       if (onPaymentSuccessRef.current && !approvedTriggeredRef.current) {
         approvedTriggeredRef.current = true;
-        await onPaymentSuccessRef.current();
+        const result = await onPaymentSuccessRef.current();
+        if (result && typeof result === 'object') {
+          setConfirmedMeta(result);
+        }
       }
 
       try {
@@ -586,6 +611,33 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                         <span className="font-semibold text-gray-700 truncate text-right">{ticketTier}</span>
                       </div>
                     )}
+                    {paidItems && paidItems.length > 0 && (
+                      <div className="pt-2 border-t border-gray-200 space-y-1">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-gray-500 block">
+                          Items in this order
+                        </span>
+                        <div className="space-y-1 max-h-28 overflow-y-auto pr-1">
+                          {paidItems.map((pi, idx) => (
+                            <div key={`${pi.name}-${idx}`} className="flex items-start justify-between gap-2 text-xs">
+                              <div className="min-w-0 text-left">
+                                <span className="font-bold text-gray-900">
+                                  {(pi.quantity || 1) > 1 ? `${pi.quantity}x ` : ''}
+                                  {pi.name}
+                                </span>
+                                {pi.details && (
+                                  <span className="block text-[10px] text-rose-600">{pi.details}</span>
+                                )}
+                              </div>
+                              {typeof pi.price === 'number' && Number.isFinite(pi.price) && (
+                                <span className="font-mono font-semibold text-gray-700 shrink-0">
+                                  R{pi.price.toFixed(2)}
+                                </span>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                     <div className="flex items-center justify-between text-xs pt-2 border-t border-gray-200">
                       <span className="text-gray-500 font-semibold">Amount Due</span>
                       <span className="text-base font-black text-emerald-700">{formattedRands}</span>
@@ -716,16 +768,31 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                 <span className="inline-block px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-black uppercase tracking-wider">
                   PAID • Verified
                 </span>
-                <h2 className="text-2xl font-black text-emerald-700">Payment Successful</h2>
+                <h2 className="text-2xl font-black text-emerald-700">
+                  {successHeading || 'Payment Successful'}
+                </h2>
                 <p className="text-xs text-gray-600">
                   Your payment of <strong className="text-gray-900">{formattedRands}</strong> has been confirmed.
                 </p>
               </div>
 
+              {(confirmedMeta?.collectionCode || confirmedMeta?.deliveryPin || collectionCode) && (
+                <div className="w-full max-w-xs bg-emerald-50 border border-emerald-200 rounded-2xl px-4 py-2.5 text-center">
+                  <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 block">
+                    {confirmedMeta?.deliveryPin ? 'Delivery PIN' : 'Collection Code'}
+                  </span>
+                  <span className="text-lg font-black font-mono tracking-widest text-gray-900">
+                    {confirmedMeta?.deliveryPin || confirmedMeta?.collectionCode || collectionCode}
+                  </span>
+                </div>
+              )}
+
               <div className="w-full max-w-xs bg-white border border-emerald-200 rounded-2xl p-4 text-left space-y-2 shadow-xs">
                 <div className="flex justify-between text-xs">
                   <span className="text-gray-500">Order ID</span>
-                  <span className="font-mono font-bold text-gray-900">{orderNumber}</span>
+                  <span className="font-mono font-bold text-gray-900">
+                    {confirmedMeta?.orderNumber || orderNumber}
+                  </span>
                 </div>
                 <div className="flex justify-between text-xs">
                   <span className="text-gray-500">Amount</span>
@@ -733,7 +800,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                 </div>
                 {eventTitle && (
                   <div className="flex justify-between text-xs gap-3">
-                    <span className="text-gray-500 shrink-0">Item</span>
+                    <span className="text-gray-500 shrink-0">Store / Event</span>
                     <span className="font-bold text-gray-900 truncate text-right">{eventTitle}</span>
                   </div>
                 )}
@@ -747,6 +814,33 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                   <div className="flex justify-between text-xs gap-3">
                     <span className="text-gray-500 shrink-0">Customer</span>
                     <span className="font-semibold text-gray-800 truncate text-right">{attendeeName}</span>
+                  </div>
+                )}
+                {paidItems && paidItems.length > 0 && (
+                  <div className="pt-2 border-t border-emerald-100 space-y-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-wider text-emerald-700 block">
+                      Items Paid For
+                    </span>
+                    <div className="space-y-1.5 max-h-36 overflow-y-auto pr-1">
+                      {paidItems.map((pi, idx) => (
+                        <div key={`${pi.name}-${idx}`} className="flex items-start justify-between gap-2 text-xs">
+                          <div className="min-w-0">
+                            <span className="font-bold text-gray-900">
+                              {(pi.quantity || 1) > 1 ? `${pi.quantity}x ` : ''}
+                              {pi.name}
+                            </span>
+                            {pi.details && (
+                              <span className="block text-[10px] text-rose-600">{pi.details}</span>
+                            )}
+                          </div>
+                          {typeof pi.price === 'number' && Number.isFinite(pi.price) && (
+                            <span className="font-mono font-bold text-gray-900 shrink-0">
+                              R{pi.price.toFixed(2)}
+                            </span>
+                          )}
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
                 {(verifiedNetwork || verifiedTxId) && (
@@ -771,7 +865,7 @@ export const PayAtWebViewModal: React.FC<PayAtWebViewModalProps> = ({
                 }}
                 className="w-full max-w-xs py-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] text-white font-black text-sm shadow-lg shadow-emerald-600/20 transition cursor-pointer"
               >
-                Continue
+                {successActionLabel || 'Continue'}
               </button>
             </div>
           )}

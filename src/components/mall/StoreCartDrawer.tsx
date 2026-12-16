@@ -35,6 +35,7 @@ import { ensureLocationPermission } from '../../utils/nativePermissions';
 import { doc, setDoc, db } from '../../supabase';
 import { PayAtWebViewModal } from '../modals/PayAtWebViewModal';
 import { safeApiFetch, isSafeHttpsPaymentUrl } from '../../utils/apiHelper';
+import { resolveCustomerQrId } from '../../utils/customerQr';
 
 interface StoreCartDrawerProps {
   storeId: string;
@@ -139,6 +140,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     expiresAt?: string;
     mode?: 'sandbox' | 'live';
     orderPayload: any;
+    items?: CartItem[];
   } | null>(null);
   const payAtFinalizedRef = React.useRef<boolean>(false);
   const payAtCreatedOrderRef = React.useRef<any>(null);
@@ -422,6 +424,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
       }
 
       const hostStore = stores.find((s) => s.id === storeId);
+      const validUserId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : undefined;
+      const resolvedQrId = resolveCustomerQrId(validUserId, currentUser?.customerQrId) || undefined;
       const orderPayload = {
         storeId,
         storeName,
@@ -429,6 +433,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         storeOwnerId: storeOwnerId || hostStore?.ownerId,
         storeLat: isValidCoordinatePair(hostStore?.lat, hostStore?.lng) ? hostStore?.lat : undefined,
         storeLng: isValidCoordinatePair(hostStore?.lat, hostStore?.lng) ? hostStore?.lng : undefined,
+        customerId: validUserId,
+        customerQrId: resolvedQrId,
         customerPhone: cleanPhone,
         customerName: customerName.trim() || currentUser?.name || 'Customer',
         collectionDate: chosenDate,
@@ -533,6 +539,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
             expiresAt: data.expiresAt,
             mode: resolvedMode,
             orderPayload,
+            items: [...items],
           });
         } catch (payErr: any) {
           setErrorMessage(payErr?.message || 'Could not initialize Pay@ Gateway checkout.');
@@ -1344,14 +1351,30 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
           expiresAt={payAtResult.expiresAt}
           mode={payAtResult.mode}
           eventTitle={storeName}
-          ticketTier={`${totalQuantity} item${totalQuantity === 1 ? '' : 's'}`}
+          ticketTier={`${(payAtResult.items || items).reduce((s, i) => s + (i.quantity || 1), 0)} item${(payAtResult.items || items).reduce((s, i) => s + (i.quantity || 1), 0) === 1 ? '' : 's'}`}
           attendeeName={payAtResult.orderPayload.customerName}
+          paidItems={(payAtResult.items || items).map((ci) => ({
+            name: ci.name,
+            quantity: ci.quantity || 1,
+            price: ci.price * (ci.quantity || 1),
+            details: ci.removedIngredients?.length ? `No ${ci.removedIngredients.join(', ')}` : undefined,
+          }))}
           successHeading="Order Confirmed!"
           successActionLabel="View Order Pass"
           onPaymentSuccess={async () => {
-            if (payAtFinalizedRef.current) return;
+            if (payAtFinalizedRef.current) {
+              if (payAtCreatedOrderRef.current) {
+                return {
+                  collectionCode: payAtCreatedOrderRef.current.collectionCode,
+                  orderNumber: payAtCreatedOrderRef.current.orderNumber,
+                  deliveryPin: payAtCreatedOrderRef.current.deliveryPin,
+                };
+              }
+              return;
+            }
             payAtFinalizedRef.current = true;
             const p = payAtResult.orderPayload;
+            const orderItems = (payAtResult.items && payAtResult.items.length > 0) ? payAtResult.items : items;
             const res = await createMallOrder({
               storeId: p.storeId,
               storeName: p.storeName,
@@ -1359,11 +1382,14 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
               storeOwnerId: p.storeOwnerId,
               storeLat: p.storeLat,
               storeLng: p.storeLng,
+              customerId: p.customerId,
+              customerQrId: p.customerQrId,
               customerPhone: p.customerPhone,
               customerName: p.customerName,
               collectionDate: p.collectionDate,
               paymentMethod: 'payat',
               walletAmountToDeduct: p.walletDeduction,
+              customItems: orderItems.length > 0 ? orderItems : undefined,
               checkoutType: p.checkoutType,
               deliveryAddress: p.deliveryAddress,
               deliveryPhone: p.deliveryPhone,
@@ -1372,11 +1398,16 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
               deliveryLng: p.deliveryLng,
               gpsAccuracy: p.gpsAccuracy,
             });
-            try {
-              localStorage.removeItem('ub_pending_payat_order');
-            } catch {}
             if (res.success && res.order) {
+              try {
+                localStorage.removeItem('ub_pending_payat_order');
+              } catch {}
               payAtCreatedOrderRef.current = res.order;
+              return {
+                collectionCode: res.order.collectionCode,
+                orderNumber: res.order.orderNumber,
+                deliveryPin: res.order.deliveryPin,
+              };
             } else {
               payAtFinalizedRef.current = false;
               setErrorMessage(res.error || 'Payment verified, but order creation failed.');

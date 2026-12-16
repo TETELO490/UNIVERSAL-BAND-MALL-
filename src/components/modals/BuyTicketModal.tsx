@@ -57,6 +57,7 @@ export const BuyTicketModal: React.FC = () => {
     eventTitle: string;
     ticketTier: string;
     attendeeName: string;
+    quantity?: number;
   } | null>(null);
 
   const [fullName, setFullName] = useState<string>(currentUser.fullName || currentUser.name || '');
@@ -349,6 +350,7 @@ export const BuyTicketModal: React.FC = () => {
           eventTitle: liveEvent.title,
           ticketTier: selectedTierObj.name,
           attendeeName: fullName.trim(),
+          quantity,
         });
       } catch (err: any) {
         setError(err?.message || 'Failed to initialize Pay@ Gateway checkout.');
@@ -425,6 +427,15 @@ export const BuyTicketModal: React.FC = () => {
         eventTitle={payAtResult.eventTitle}
         ticketTier={payAtResult.ticketTier}
         attendeeName={payAtResult.attendeeName}
+        paidItems={[
+          {
+            name: `${payAtResult.eventTitle} (${payAtResult.ticketTier})`,
+            quantity: payAtResult.quantity || 1,
+            price: payAtResult.totalRands,
+          },
+        ]}
+        successHeading="Your Ticket Is Ready!"
+        successActionLabel="View My Ticket Pass"
         onPaymentSuccess={() => {
           if (payAtResult.ticketId) {
             void updateTicketPaymentStatus(
@@ -435,7 +446,15 @@ export const BuyTicketModal: React.FC = () => {
           }
         }}
         onViewTicket={() => {
-          const tObj = payAtResult.ticketObj || tickets.find((t) => t.id === payAtResult.ticketId);
+          const liveTicket = tickets.find(
+            (t) =>
+              (payAtResult.ticketId && (t.id === payAtResult.ticketId || t.ticketId === payAtResult.ticketId)) ||
+              t.id === payAtResult.orderDocId
+          );
+          const rawTicket = liveTicket || payAtResult.ticketObj;
+          const tObj = rawTicket
+            ? { ...rawTicket, paymentStatus: 'PAID' as const, status: 'valid' as const }
+            : null;
           setPayAtResult(null);
           setSelectedBuyingEvent(null);
           if (tObj) {
