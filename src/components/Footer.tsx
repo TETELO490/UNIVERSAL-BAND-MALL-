@@ -76,10 +76,18 @@ export const Footer: React.FC = () => {
             <button
               type="button"
               onClick={() => navigateTo('/refund-policy')}
-              className="col-span-2 text-left py-1.5 px-2 rounded-lg text-gray-300 hover:text-[#FACC15] hover:bg-white/5 transition cursor-pointer flex items-center justify-between group border-t border-white/5 pt-2"
+              className="text-left py-1.5 px-2 rounded-lg text-gray-300 hover:text-[#FACC15] hover:bg-white/5 transition cursor-pointer flex items-center justify-between group border-t border-white/5 pt-2"
             >
-              <span className="text-[#FACC15] font-bold">Refund & Cancellation Policy</span>
+              <span className="text-[#FACC15] font-bold">Refund Policy</span>
               <span className="text-gray-600 group-hover:text-[#FACC15]">→</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => navigateTo('/delete-account')}
+              className="text-left py-1.5 px-2 rounded-lg text-gray-300 hover:text-rose-400 hover:bg-white/5 transition cursor-pointer flex items-center justify-between group border-t border-white/5 pt-2"
+            >
+              <span className="text-rose-400 font-bold">Delete Account</span>
+              <span className="text-gray-600 group-hover:text-rose-400">→</span>
             </button>
           </div>
         </div>

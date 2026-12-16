@@ -7,7 +7,8 @@
  *    an R5.00 fee applies where R2.00 is credited to the store owner's wallet and R3.00 is credited to the platform owner.
  */
 
-export const MALL_FEES = {
+// Saved production fee values — restore these when testing is complete:
+export const PRODUCTION_MALL_FEES = {
   FLAT_FEE: 4,
   PER_ITEM_FEE: 1,
   FEE_CAP: 10,
@@ -15,6 +16,17 @@ export const MALL_FEES = {
   PHONE_LOOKUP_TOTAL: 5,
   PHONE_LOOKUP_STORE_SHARE: 2,
   PHONE_LOOKUP_PLATFORM_SHARE: 3,
+} as const;
+
+// Temporarily zeroed out for testing so test payments cost as little as possible
+export const MALL_FEES = {
+  FLAT_FEE: 0,
+  PER_ITEM_FEE: 0,
+  FEE_CAP: 0,
+  DEFAULT_DELIVERY_FEE: 0,
+  PHONE_LOOKUP_TOTAL: 0,
+  PHONE_LOOKUP_STORE_SHARE: 0,
+  PHONE_LOOKUP_PLATFORM_SHARE: 0,
 };
 
 /**

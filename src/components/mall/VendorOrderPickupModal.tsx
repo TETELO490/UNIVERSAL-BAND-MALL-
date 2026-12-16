@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MallOrder } from '../../types';
+import { MALL_FEES } from '../../utils/mallFees';
 import Scanner from '../Scanner';
 import {
   X,
@@ -224,7 +225,11 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
             }`}
           >
             <Phone className="w-4 h-4" />
-            <span>Phone Lookup (R5 Fee)</span>
+            <span>
+              {MALL_FEES.PHONE_LOOKUP_TOTAL > 0
+                ? `Phone Lookup (R${MALL_FEES.PHONE_LOOKUP_TOTAL} Fee)`
+                : 'Phone Lookup (Free)'}
+            </span>
           </button>
         </div>
 
@@ -316,12 +321,14 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
                   </div>
                 )}
 
-                {scanResult.feeBreakdown && (
+                {scanResult.feeBreakdown && MALL_FEES.PHONE_LOOKUP_TOTAL > 0 && (
                   <div className="mt-2 p-2 rounded-xl bg-white/80 border border-emerald-200 text-[11px] font-bold text-gray-800">
-                    <span className="text-emerald-700 block">💰 R5.00 Lookup Fee Split:</span>
-                    <span>• R{scanResult.feeBreakdown.store}.00 credited to YOUR Store Owner Wallet</span>
+                    <span className="text-emerald-700 block">
+                      💰 R{MALL_FEES.PHONE_LOOKUP_TOTAL.toFixed(2)} Lookup Fee Split:
+                    </span>
+                    <span>• R{scanResult.feeBreakdown.store.toFixed(2)} credited to YOUR Store Owner Wallet</span>
                     <br />
-                    <span>• R{scanResult.feeBreakdown.admin}.00 credited to Universal Band Mall Admin</span>
+                    <span>• R{scanResult.feeBreakdown.admin.toFixed(2)} credited to Universal Band Mall Admin</span>
                   </div>
                 )}
               </div>
@@ -380,7 +387,7 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Phone Number Lookup (R5 Fee) */}
+          {/* TAB 2: Phone Number Lookup */}
           {activeTab === 'phone' && (
             <div className="space-y-4">
               {/* Fee Explainer Card */}
@@ -389,13 +396,21 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
                   <Coins className="w-4 h-4 text-amber-700" />
                   <span>Phone Number Lookup Rule</span>
                 </div>
-                <p className="text-[11px] leading-relaxed text-amber-800">
-                  When a customer collects using their phone number without a QR code, an <strong>R5.00 fee</strong> is charged.
-                  <br />
-                  • <strong>R2.00</strong> is automatically credited to <strong>YOUR store wallet</strong>.
-                  <br />
-                  • <strong>R3.00</strong> is credited to the Universal Band Mall platform.
-                </p>
+                {MALL_FEES.PHONE_LOOKUP_TOTAL > 0 ? (
+                  <p className="text-[11px] leading-relaxed text-amber-800">
+                    When a customer collects using their phone number without a QR code, an{' '}
+                    <strong>R{MALL_FEES.PHONE_LOOKUP_TOTAL.toFixed(2)} fee</strong> is charged.
+                    <br />
+                    • <strong>R{MALL_FEES.PHONE_LOOKUP_STORE_SHARE.toFixed(2)}</strong> is automatically credited to{' '}
+                    <strong>YOUR store wallet</strong>.
+                    <br />
+                    • <strong>R{MALL_FEES.PHONE_LOOKUP_PLATFORM_SHARE.toFixed(2)}</strong> is credited to the Universal Band Mall platform.
+                  </p>
+                ) : (
+                  <p className="text-[11px] leading-relaxed text-amber-800">
+                    Testing mode active: Phone number lookup collection is currently <strong>free (R0.00 fee)</strong>.
+                  </p>
+                )}
               </div>
 
               {/* Input for Phone */}
@@ -474,7 +489,7 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
                             .join('; ')}
                         </div>
 
-                        {/* Handover & Charge R5 button */}
+                        {/* Handover button */}
                         <button
                           type="button"
                           disabled={isProcessingPhone}
@@ -482,7 +497,11 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
                           className="w-full py-2.5 px-3 bg-[#D32F2F] hover:bg-red-700 text-white font-black text-xs rounded-xl shadow transition active:scale-95 flex items-center justify-center gap-1.5 cursor-pointer"
                         >
                           <Coins className="w-3.5 h-3.5" />
-                          <span>Hand Over Parcel & Charge R5 Fee (+R2 to Wallet)</span>
+                          <span>
+                            {MALL_FEES.PHONE_LOOKUP_TOTAL > 0
+                              ? `Hand Over Parcel & Charge R${MALL_FEES.PHONE_LOOKUP_TOTAL} Fee (+R${MALL_FEES.PHONE_LOOKUP_STORE_SHARE} to Wallet)`
+                              : 'Hand Over Parcel via Phone Lookup (Free)'}
+                          </span>
                         </button>
                       </div>
                     ))}

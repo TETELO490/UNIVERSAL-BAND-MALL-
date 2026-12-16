@@ -33,22 +33,8 @@ public class NativePermissionsPlugin extends Plugin {
             case "microphone":
                 return new String[] { Manifest.permission.RECORD_AUDIO };
             case "photos":
-                if (Build.VERSION.SDK_INT >= 33) {
-                    return new String[] {
-                        "android.permission.READ_MEDIA_IMAGES",
-                        "android.permission.READ_MEDIA_VIDEO"
-                    };
-                }
-                return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE };
             case "files":
-                if (Build.VERSION.SDK_INT >= 33) {
-                    return new String[] {
-                        "android.permission.READ_MEDIA_IMAGES",
-                        "android.permission.READ_MEDIA_VIDEO",
-                        "android.permission.READ_MEDIA_AUDIO"
-                    };
-                }
-                return new String[] { Manifest.permission.READ_EXTERNAL_STORAGE };
+                return new String[0];
             case "contacts":
                 return new String[] { Manifest.permission.READ_CONTACTS };
             case "location":
@@ -56,30 +42,20 @@ public class NativePermissionsPlugin extends Plugin {
                     Manifest.permission.ACCESS_FINE_LOCATION,
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 };
-            case "bluetooth":
-                if (Build.VERSION.SDK_INT >= 31) {
-                    return new String[] {
-                        "android.permission.BLUETOOTH_SCAN",
-                        "android.permission.BLUETOOTH_CONNECT"
-                    };
-                }
-                return new String[] {
-                    Manifest.permission.BLUETOOTH,
-                    Manifest.permission.ACCESS_FINE_LOCATION
-                };
             case "notifications":
                 if (Build.VERSION.SDK_INT >= 33) {
                     return new String[] { "android.permission.POST_NOTIFICATIONS" };
                 }
                 return new String[0];
-            case "phoneState":
-                return new String[] { Manifest.permission.READ_PHONE_STATE };
             default:
                 return new String[0];
         }
     }
 
     private boolean isTypeGranted(String type, String[] perms) {
+        if ("photos".equals(type) || "files".equals(type)) {
+            return true;
+        }
         if ("notifications".equals(type) && Build.VERSION.SDK_INT < 33) {
             return NotificationManagerCompat.from(getContext()).areNotificationsEnabled();
         }
@@ -92,30 +68,6 @@ public class NativePermissionsPlugin extends Plugin {
                 }
             }
             return false;
-        }
-
-        if (("photos".equals(type) || "files".equals(type)) && Build.VERSION.SDK_INT >= 33) {
-            boolean imagesGranted = ContextCompat.checkSelfPermission(
-                getContext(),
-                "android.permission.READ_MEDIA_IMAGES"
-            ) == PackageManager.PERMISSION_GRANTED;
-            boolean videoGranted = ContextCompat.checkSelfPermission(
-                getContext(),
-                "android.permission.READ_MEDIA_VIDEO"
-            ) == PackageManager.PERMISSION_GRANTED;
-            boolean audioGranted = ContextCompat.checkSelfPermission(
-                getContext(),
-                "android.permission.READ_MEDIA_AUDIO"
-            ) == PackageManager.PERMISSION_GRANTED;
-            boolean limitedGranted = Build.VERSION.SDK_INT >= 34 && ContextCompat.checkSelfPermission(
-                getContext(),
-                "android.permission.READ_MEDIA_VISUAL_USER_SELECTED"
-            ) == PackageManager.PERMISSION_GRANTED;
-
-            if ("photos".equals(type)) {
-                return imagesGranted || videoGranted || limitedGranted;
-            }
-            return (imagesGranted && videoGranted && audioGranted) || limitedGranted || audioGranted;
         }
 
         for (String p : perms) {

@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { MallOrder } from '../../types';
+import { MALL_FEES } from '../../utils/mallFees';
 import {
   X,
   CheckCircle2,
@@ -203,7 +204,14 @@ export const MallOrderSuccessModal: React.FC<MallOrderSuccessModalProps> = ({
                 <span>No QR Code with you?</span>
               </div>
               <p className="text-[11px] leading-relaxed text-amber-800">
-                You can also collect your parcel by giving the vendor your phone number (<strong>{order.customerPhone}</strong>). When using phone lookup, an <strong>R5.00 fee</strong> is charged (R2 to the store owner's wallet, R3 to Universal Band Mall).
+                You can also collect your parcel by giving the vendor your phone number (<strong>{order.customerPhone}</strong>).{' '}
+                {MALL_FEES.PHONE_LOOKUP_TOTAL > 0 ? (
+                  <>
+                    When using phone lookup, an <strong>R{MALL_FEES.PHONE_LOOKUP_TOTAL.toFixed(2)} fee</strong> is charged (R{MALL_FEES.PHONE_LOOKUP_STORE_SHARE} to the store owner&apos;s wallet, R{MALL_FEES.PHONE_LOOKUP_PLATFORM_SHARE} to Universal Band Mall).
+                  </>
+                ) : (
+                  <>Testing mode active: phone lookup collection currently has <strong>R0.00 fee</strong>.</>
+                )}
               </p>
             </div>
           )}

@@ -444,9 +444,9 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
       if (paymentMethod === 'PayAt') {
         const payRands = externalAmount > 0 ? externalAmount : total;
-        if (payRands < 5) {
+        if (payRands < 0.01) {
           setErrorMessage(
-            `Pay@ Gateway requires a minimum external payment of R5.00. Remaining total is R${payRands.toFixed(2)}. Add another item or pay in full with Wristband Wallet.`
+            `Pay@ Gateway requires at least R0.01 (1 cent). Remaining total is R${payRands.toFixed(2)} — pay with Wristband Wallet for R0.00 orders.`
           );
           setIsSubmitting(false);
           return;
@@ -1109,7 +1109,10 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
                 />
 
                 <p className="text-[10px] text-gray-500 leading-relaxed">
-                  🔒 <strong>Parcel Security:</strong> Your phone number is registered with this order. You can scan your <strong>QR code for free</strong> to collect, or if you don't have your QR code, the vendor can look up your parcel using this phone number for an <strong>R5.00 fee</strong> (R2 to store, R3 to mall).
+                  🔒 <strong>Parcel Security:</strong> Your phone number is registered with this order. You can scan your <strong>QR code for free</strong> to collect
+                  {MALL_FEES.PHONE_LOOKUP_TOTAL > 0
+                    ? `, or if you don't have your QR code, the vendor can look up your parcel using this phone number for an R${MALL_FEES.PHONE_LOOKUP_TOTAL.toFixed(2)} fee (R${MALL_FEES.PHONE_LOOKUP_STORE_SHARE} to store, R${MALL_FEES.PHONE_LOOKUP_PLATFORM_SHARE} to mall).`
+                    : ', or the vendor can look up your parcel using this phone number (R0.00 fee during testing).'}
                 </p>
               </div>
 

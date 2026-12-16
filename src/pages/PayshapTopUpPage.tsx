@@ -7,7 +7,7 @@ import { safeApiFetch, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
   const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
-  const [topUpAmount, setTopUpAmount] = useState<string>('100');
+  const [topUpAmount, setTopUpAmount] = useState<string>('1');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [payAtResult, setPayAtResult] = useState<{
@@ -29,8 +29,8 @@ export const PayshapTopUpPage: React.FC = () => {
     setError(null);
 
     const amt = parseFloat(topUpAmount);
-    if (isNaN(amt) || amt < 5) {
-      setError('Minimum wallet top-up amount via Pay@ Gateway is R5.00');
+    if (isNaN(amt) || amt < 0.01) {
+      setError('Minimum wallet top-up amount via Pay@ Gateway is R0.01');
       return;
     }
 
@@ -228,7 +228,7 @@ export const PayshapTopUpPage: React.FC = () => {
             Select Top-Up Amount (ZAR)
           </label>
           <div className="grid grid-cols-4 gap-2 mb-2">
-            {[50, 100, 250, 500].map((amt) => (
+            {[1, 2, 5, 10].map((amt) => (
               <button
                 key={amt}
                 type="button"
@@ -248,11 +248,11 @@ export const PayshapTopUpPage: React.FC = () => {
             <span className="absolute left-3.5 top-3 text-xs font-bold text-gray-400">R</span>
             <input
               type="number"
-              min="5"
-              step="1"
+              min="0.01"
+              step="0.01"
               value={topUpAmount}
               onChange={(e) => setTopUpAmount(e.target.value)}
-              placeholder="100"
+              placeholder="1"
               className="w-full bg-black/60 border border-white/20 rounded-xl pl-8 pr-3 py-2.5 text-xs font-black text-white focus:outline-none focus:border-[#FACC15]"
             />
           </div>
@@ -266,12 +266,12 @@ export const PayshapTopUpPage: React.FC = () => {
 
         <button
           type="submit"
-          disabled={loading || parseFloat(topUpAmount) < 5}
+          disabled={loading || isNaN(parseFloat(topUpAmount)) || parseFloat(topUpAmount) < 0.01}
           className="w-full min-h-[44px] bg-[#FACC15] hover:bg-yellow-400 active:scale-98 text-black font-black text-xs py-3 rounded-xl transition shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
         >
           <CreditCard className="w-4 h-4 stroke-[2.5]" />
           <span>
-            {loading ? 'Creating secure payment...' : `Pay R${parseFloat(topUpAmount) || 0} via Pay@ Gateway`}
+            {loading ? 'Creating secure payment...' : `Pay R${(parseFloat(topUpAmount) || 0).toFixed(2)} via Pay@ Gateway`}
           </span>
           <ExternalLink className="w-3.5 h-3.5" />
         </button>

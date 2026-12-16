@@ -91,10 +91,42 @@ export const PrivacyPolicyPage: React.FC = () => {
 
             <section className="space-y-2">
               <h2 className="text-sm font-bold text-white flex items-center gap-2 text-[#FACC15]">
-                <span>6. Your Rights Under POPIA</span>
+                <span>6. App Permissions & Device Features</span>
+              </h2>
+              <p>Universal Band only requests device permissions when you actively use a feature that requires them:</p>
+              <ul className="list-disc pl-5 space-y-1 text-gray-400">
+                <li><strong>Camera:</strong> Used strictly to scan event ticket/vendor QR codes and capture optional verification or support photos.</li>
+                <li><strong>Location (GPS):</strong> Used only when you choose venue directions or pin a delivery address.</li>
+                <li><strong>Microphone:</strong> Used only when you record an optional voice message in Customer Support.</li>
+                <li><strong>Contacts:</strong> Used only when you tap "Pick Contact" to buy or assign a ticket for someone else; your address book is never uploaded in bulk.</li>
+                <li><strong>Biometrics / Fingerprint:</strong> Handled exclusively by your Android device hardware for optional App Lock; biometric templates never leave your device.</li>
+                <li><strong>Notifications:</strong> Used to deliver order readiness and ticket payment alerts.</li>
+              </ul>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2 text-[#FACC15]">
+                <span>7. Age Requirement & Children's Privacy</span>
               </h2>
               <p>
-                You have the right to request access to your personal information, request correction of inaccurate data, or request deletion of your account by contacting our Information Officer at <a href="mailto:Tetelophokwane90@gmail.com" className="text-[#FACC15] underline">Tetelophokwane90@gmail.com</a>.
+                Universal Band Mall is not directed to children under the age of 13. We do not knowingly collect personal information from children under 13. Alcohol purchases strictly require verified South African ID proof showing age 18+.
+              </p>
+            </section>
+
+            <section className="space-y-2">
+              <h2 className="text-sm font-bold text-white flex items-center gap-2 text-[#FACC15]">
+                <span>8. Your Rights & Account Deletion</span>
+              </h2>
+              <p>
+                You have the right to access, correct, or permanently delete your account and personal data at any time. You can delete your account directly in-app or via our{' '}
+                <button
+                  type="button"
+                  onClick={() => navigateTo('/delete-account')}
+                  className="text-[#FACC15] underline font-bold cursor-pointer"
+                >
+                  Account Deletion Page
+                </button>
+                , or by contacting our Information Officer at <a href="mailto:Tetelophokwane90@gmail.com" className="text-[#FACC15] underline">Tetelophokwane90@gmail.com</a>.
               </p>
             </section>
           </div>

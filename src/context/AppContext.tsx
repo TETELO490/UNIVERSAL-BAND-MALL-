@@ -49,6 +49,7 @@ import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile,
 import { calculatePlatformFee, getPhoneLookupFeeSplit, MALL_FEES } from '../utils/mallFees';
 import { isAlcoholItem } from '../utils/ageHelper';
 import { isAuthorizedAdminEmail, addAuthorizedAdminEmail } from '../utils/cryptoHelper';
+import { safeApiFetch } from '../utils/apiHelper';
 import { formatMovementTime, queueOfflineMovement } from '../utils/attendanceService';
 import { getTicketQuantity } from '../utils/eventTicketLimit';
 import {
@@ -6037,8 +6038,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const targetUid = currentUser?.id || currentFbUser?.uid;
       const targetEmail = (currentUser?.email || currentFbUser?.email || '').toLowerCase().trim();
 
-      // 1. Delete user doc & wallet doc from Firestore
-      if (targetUid && targetUid !== 'guest_user') {
+      // 1. Delete user doc, wallet doc & Auth account via verified backend endpoint first
+      let backendDeleted = false;
+      try {
+        const { data: sessionData } = await supabase.auth.getSession();
+        if (sessionData?.session?.access_token) {
+          const delRes = await safeApiFetch('/api/account/delete', {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${sessionData.session.access_token}`,
+            },
+            body: JSON.stringify({ confirm: true }),
+          });
+          if (delRes.ok) {
+            backendDeleted = true;
+          }
+        }
+      } catch (apiDelErr) {
+        console.warn('Backend account deletion notice:', apiDelErr);
+      }
+
+      // Fallback client-side cleanup if backend endpoint was unreachable
+      if (!backendDeleted && targetUid && targetUid !== 'guest_user') {
         try {
           await deleteDoc(doc(db, 'users', targetUid));
         } catch (e) {
@@ -6049,23 +6071,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } catch (e) {
           console.warn('deleteDoc wallets warning:', e);
         }
-        // Write tombstone to revoked_users
         try {
           await setDoc(doc(db, 'revoked_users', targetUid), {
             uid: targetUid,
-            email: targetEmail,
             deletedAt: new Date().toISOString(),
             reason: 'user_delete_my_account',
           }, { merge: true });
         } catch (e) {}
       }
 
-      // 2. Delete user account from Firebase Authentication
+      // 2. Delete / sign out user account from Auth
       if (currentFbUser) {
         try {
           await deleteUser(currentFbUser);
         } catch (authErr: any) {
-          console.warn('Firebase Auth deleteUser notice:', authErr?.code, authErr?.message);
+          console.warn('Auth deleteUser notice:', authErr?.code, authErr?.message);
         }
       }
 
@@ -7308,13 +7328,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       localStorage.setItem('wallet_balance', String(newOwnerBal));
       setCurrentUser((prev) => ({ ...prev, walletBalance: newOwnerBal }));
       setUserWalletDoc((prev) => ({ ...prev, balance: newOwnerBal }));
-      addWalletTransaction({
-        type: 'topup',
-        title: `Phone Lookup Collection Fee (+R${storeEarned}.00)`,
-        subtitle: `Store Share • Order ${orderToCollect.orderNumber} • Phone ${orderToCollect.customerPhone}`,
-        amount: storeEarned,
-        reference: `LOOKUP_FEE_${orderToCollect.orderNumber}`,
-      });
+      if (storeEarned > 0) {
+        addWalletTransaction({
+          type: 'topup',
+          title: `Phone Lookup Collection Fee (+R${storeEarned.toFixed(2)})`,
+          subtitle: `Store Share • Order ${orderToCollect.orderNumber} • Phone ${orderToCollect.customerPhone}`,
+          amount: storeEarned,
+          reference: `LOOKUP_FEE_${orderToCollect.orderNumber}`,
+        });
+      }
     }
 
     // Credit platform admin wallet in Firestore
@@ -7330,7 +7352,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       status: 'collected',
       collectionMethod: 'COLLECTION',
       collectionMethodType: 'PHONE_NUMBER_LOOKUP',
-      phoneLookupFeeCharged: true,
+      phoneLookupFeeCharged: feeSplit.totalFee > 0,
       collectedAt: new Date().toISOString(),
       collectedBy: currentUser?.name || 'Store Staff',
     };
@@ -7354,7 +7376,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       feeCharged: feeSplit.totalFee,
       storeEarned,
       adminEarned,
-      message: `Order collected via Phone Lookup! Charged R5.00: R2.00 credited to Store Owner wallet, R3.00 to Universal Band Mall.`,
+      message:
+        feeSplit.totalFee > 0
+          ? `Order collected via Phone Lookup! Charged R${feeSplit.totalFee.toFixed(2)}: R${storeEarned.toFixed(2)} credited to Store Owner wallet, R${adminEarned.toFixed(2)} to Universal Band Mall.`
+          : `Order ${orderToCollect.orderNumber} collected via Phone Lookup! (Testing mode: R0.00 lookup fee).`,
     };
   };
 

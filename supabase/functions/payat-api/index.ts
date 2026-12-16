@@ -518,7 +518,8 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "POST" && ["/api/create-payment", "/api/payat/create-checkout", "/api/payat/create-payment"].includes(route)) {
       const rands = Number(body.amountInRands ?? body.amount);
-      if (!Number.isFinite(rands) || rands < 5 || rands > 100000) return reply({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 5 ? `Pay@ minimum is R5.00 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
+      // Production minimum was R5.00; temporarily lowered to R0.01 for testing.
+      if (!Number.isFinite(rands) || rands < 0.01 || rands > 100000) return reply({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 0.01 ? `Pay@ minimum is R0.01 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
       const caller = await verifyCaller(req), isAdmin = Boolean(caller?.isAdmin);
       const env = await resolveEnv(isAdmin ? body.mode : undefined);
       const envMid = (Deno.env.get("PAYAT_MERCHANT_ID") || "").trim(), bodyMid = String((isAdmin ? body.merchantId : "") || env.publicSettings?.merchantId || "").trim();
@@ -614,7 +615,7 @@ Deno.serve(async (req: Request) => {
       if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
       if (!caller.isAdmin) return reply({ success: false, error: "Admin privileges required." }, 403);
       const pk = String(body.paymentKey || "").trim(), rands = Number(body.amountInRands), cid = String(body.customerId || "").trim();
-      if (!pk || !Number.isFinite(rands) || rands < 5 || rands > 100000 || !cid) return reply({ success: false, error: "Valid paymentKey, customerId, and amount (R5-R100,000) required." }, 400);
+      if (!pk || !Number.isFinite(rands) || rands < 0.01 || rands > 100000 || !cid) return reply({ success: false, error: "Valid paymentKey, customerId, and amount (R0.01-R100,000) required." }, 400);
       const env = await resolveEnv(body.mode), mRef = normRef(body.merchantReference, `REFUND-${Date.now().toString(36).toUpperCase()}`), origin = resolveOrigin(req);
       const r = await epayFetch(env, "/epay-api/refund-links", {
         method: "POST", headers: { "Content-Type": "application/json", "Idempotency-Key": crypto.randomUUID() },
@@ -641,6 +642,36 @@ Deno.serve(async (req: Request) => {
       const j: any = await r.json().catch(() => ({}));
       if (!r.ok) return reply({ success: false, error: errMsg(j, `Refund request failed (HTTP ${r.status})`) }, r.status);
       return reply({ success: true, refundState: j });
+    }
+
+    if (req.method === "POST" && route === "/api/account/delete") {
+      const caller = await verifyCaller(req);
+      if (!caller) return reply({ success: false, error: "Authentication required." }, 401);
+      const sb = getSbAdmin();
+      if (!sb) return reply({ success: false, error: "Database service unavailable." }, 503);
+      try {
+        await sb.from("users").delete().eq("id", caller.id);
+      } catch {}
+      try {
+        await sb.from("wallets").delete().eq("id", caller.id);
+      } catch {}
+      try {
+        await sb.from("revoked_users").upsert({
+          id: caller.id,
+          data: {
+            uid: caller.id,
+            deletedAt: new Date().toISOString(),
+            reason: "user_self_delete",
+          },
+          updated_at: new Date().toISOString(),
+        });
+      } catch {}
+      let authDeleted = false;
+      try {
+        const { error: delErr } = await sb.auth.admin.deleteUser(caller.id);
+        authDeleted = !delErr;
+      } catch {}
+      return reply({ success: true, deletedUid: caller.id, authDeleted });
     }
 
     return reply({ success: false, error: `API endpoint not found: ${req.method} ${route}` }, 404);

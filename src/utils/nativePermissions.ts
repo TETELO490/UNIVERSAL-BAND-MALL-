@@ -205,30 +205,24 @@ export async function ensureMicrophonePermission(): Promise<PermissionCheckResul
 }
 
 /**
- * Ensures REAL Photos / Gallery permission (Android READ_MEDIA_IMAGES & READ_MEDIA_VIDEO / READ_EXTERNAL_STORAGE).
+ * Photos / Gallery picking uses the OS System Photo Picker (<input type="file">),
+ * which requires no broad READ_MEDIA_IMAGES/READ_MEDIA_VIDEO storage permissions on Android.
  */
 export async function ensurePhotosPermission(): Promise<PermissionCheckResult> {
   if (typeof window === 'undefined') {
     return { granted: false, denied: true, message: 'Photos are unavailable in this environment.' };
   }
 
-  if (Capacitor.isNativePlatform()) {
-    return requestNativeAndroidPermission('photos');
-  }
-
   return { granted: true };
 }
 
 /**
- * Ensures REAL Files / Media permission (Android READ_MEDIA_IMAGES / READ_MEDIA_VIDEO / READ_MEDIA_AUDIO / READ_EXTERNAL_STORAGE).
+ * File picking uses the OS System Document Picker (<input type="file">),
+ * which requires no broad READ_MEDIA_* or storage permissions on Android.
  */
 export async function ensureFilesPermission(): Promise<PermissionCheckResult> {
   if (typeof window === 'undefined') {
     return { granted: false, denied: true, message: 'Files are unavailable in this environment.' };
-  }
-
-  if (Capacitor.isNativePlatform()) {
-    return requestNativeAndroidPermission('files');
   }
 
   return { granted: true };

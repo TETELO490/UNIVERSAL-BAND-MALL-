@@ -179,7 +179,7 @@ export async function safeApiFetch(input: string, init?: RequestInit): Promise<R
   const targetUrl = /^https?:\/\//i.test(input) ? input : resolveApiUrl(cleanPath);
   const headers = buildSupabaseFunctionHeaders(targetUrl, init?.headers);
 
-  if (isSupabaseFunctionUrl(targetUrl) && !headers.has('Authorization')) {
+  if (!headers.has('Authorization')) {
     try {
       const { data } = await supabase.auth.getSession();
       if (data?.session?.access_token) {
@@ -188,6 +188,15 @@ export async function safeApiFetch(input: string, init?: RequestInit): Promise<R
     } catch {}
   }
 
+  const buildFallbackInit = (): RequestInit => {
+    const fallbackHeaders = new Headers(init?.headers || {});
+    const authHeader = headers.get('Authorization');
+    if (authHeader && !fallbackHeaders.has('Authorization')) {
+      fallbackHeaders.set('Authorization', authHeader);
+    }
+    return { ...init, headers: fallbackHeaders };
+  };
+
   try {
     const res = await fetch(targetUrl, { ...init, headers });
     if (
@@ -195,12 +204,12 @@ export async function safeApiFetch(input: string, init?: RequestInit): Promise<R
       isSupabaseFunctionUrl(targetUrl) &&
       canFallbackToSameOriginExpress()
     ) {
-      return fetch(cleanPath, init);
+      return fetch(cleanPath, buildFallbackInit());
     }
     return res;
   } catch (err) {
     if (isSupabaseFunctionUrl(targetUrl) && canFallbackToSameOriginExpress()) {
-      return fetch(cleanPath, init);
+      return fetch(cleanPath, buildFallbackInit());
     }
     throw err;
   }

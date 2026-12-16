@@ -17,14 +17,17 @@ export default defineConfig(() => {
           'apple-touch-icon.png',
           'icon-192.png',
           'icon-512.png',
+          'pwa-maskable-512x512.png',
           'universal-band-logo.jpg',
           'manifest.json',
+          '.well-known/assetlinks.json',
         ],
         workbox: {
           skipWaiting: true,
           clientsClaim: true,
           cleanupOutdatedCaches: true,
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
+          navigateFallbackDenylist: [/^\/api\//, /^\/\.well-known\//],
           globPatterns: ['**/*.{js,css,html,ico,png,jpg,svg,woff,woff2,json}'],
           runtimeCaching: [
             {

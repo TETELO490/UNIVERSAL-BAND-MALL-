@@ -88,7 +88,7 @@ async function startServer() {
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
-    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=()');
+    res.setHeader('Permissions-Policy', 'geolocation=(self), camera=(self), microphone=(self)');
     if (req.method === 'OPTIONS') {
       if (reqOrigin && !originAllowed) {
         res.sendStatus(403);
@@ -107,6 +107,39 @@ async function startServer() {
       port: PORT,
       timestamp: new Date().toISOString(),
     });
+  });
+
+  app.get('/.well-known/assetlinks.json', (_req, res) => {
+    const envFingerprints = String(process.env.ANDROID_SHA256_CERT_FINGERPRINTS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (envFingerprints.length > 0) {
+      res.setHeader('Content-Type', 'application/json');
+      res.json([
+        {
+          relation: ['delegate_permission/common.handle_all_urls'],
+          target: {
+            namespace: 'android_app',
+            package_name: 'com.universalband.mall',
+            sha256_cert_fingerprints: envFingerprints,
+          },
+        },
+      ]);
+      return;
+    }
+    const candidatePaths = [
+      path.join(__dirname, 'dist', '.well-known', 'assetlinks.json'),
+      path.join(__dirname, 'public', '.well-known', 'assetlinks.json'),
+    ];
+    for (const p of candidatePaths) {
+      if (fs.existsSync(p)) {
+        res.setHeader('Content-Type', 'application/json');
+        res.sendFile(p);
+        return;
+      }
+    }
+    res.status(404).json({ error: 'assetlinks.json not configured' });
   });
 
   app.use(
@@ -1115,15 +1148,16 @@ async function startServer() {
       } = req.body || {};
 
       const safeRands = Number(amountInRands ?? amount);
-      if (!Number.isFinite(safeRands) || safeRands < 5 || safeRands > 100000) {
+      // Production minimum was R5.00 (500 cents); temporarily lowered to R0.01 for testing.
+      if (!Number.isFinite(safeRands) || safeRands < 0.01 || safeRands > 100000) {
         res.status(400).json({
           success: false,
           code: 'AMOUNT_BELOW_MINIMUM',
           error:
             !Number.isFinite(safeRands) || safeRands <= 0
               ? 'Invalid payment amount for Pay@ Gateway.'
-              : safeRands < 5
-              ? `Pay@ E-Pay minimum payment is R5.00 (500 cents). Current amount is R${safeRands.toFixed(2)}. Increase quantity to total at least R5.00, or use Capitec / Wallet.`
+              : safeRands < 0.01
+              ? `Pay@ E-Pay minimum payment is R0.01 (1 cent). Current amount is R${safeRands.toFixed(2)}.`
               : 'Maximum Pay@ Gateway amount is R100,000.',
         });
         return;
@@ -1823,10 +1857,10 @@ async function startServer() {
 
       const cleanPaymentKey = String(paymentKey || '').trim();
       const safeRands = Number(amountInRands);
-      if (!cleanPaymentKey || !Number.isFinite(safeRands) || safeRands < 5 || safeRands > 100000) {
+      if (!cleanPaymentKey || !Number.isFinite(safeRands) || safeRands < 0.01 || safeRands > 100000) {
         res.status(400).json({
           success: false,
-          error: 'Valid paymentKey and refund amount (R5 – R100,000) are required.',
+          error: 'Valid paymentKey and refund amount (R0.01 – R100,000) are required.',
         });
         return;
       }
@@ -2302,6 +2336,43 @@ async function startServer() {
   app.post('/api/payat-webhook/refund', handlePayAtWebhook);
   app.post('/api/payat-webhookrefund', handlePayAtWebhook);
 
+  app.post('/api/account/delete', async (req, res) => {
+    try {
+      const caller = await verifyCallerSession(req);
+      if (!caller) {
+        res.status(401).json({ success: false, error: 'Authentication required.' });
+        return;
+      }
+      try {
+        await supabaseServerClient.from('users').delete().eq('id', caller.id);
+      } catch {}
+      try {
+        await supabaseServerClient.from('wallets').delete().eq('id', caller.id);
+      } catch {}
+      try {
+        await supabaseServerClient.from('revoked_users').upsert({
+          id: caller.id,
+          data: {
+            uid: caller.id,
+            deletedAt: new Date().toISOString(),
+            reason: 'user_self_delete',
+          },
+          updated_at: new Date().toISOString(),
+        });
+      } catch {}
+      let authDeleted = false;
+      if (process.env.SUPABASE_SERVICE_ROLE_KEY) {
+        try {
+          const { error: delErr } = await supabaseServerClient.auth.admin.deleteUser(caller.id);
+          authDeleted = !delErr;
+        } catch {}
+      }
+      res.status(200).json({ success: true, deletedUid: caller.id, authDeleted });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err?.message || 'Account deletion error' });
+    }
+  });
+
   app.all('/api/*', (req, res) => {
     res.status(404).json({
       success: false,
@@ -2319,7 +2390,7 @@ async function startServer() {
     const distPath = path.join(__dirname, 'dist');
     const indexHtmlPath = path.join(distPath, 'index.html');
     if (fs.existsSync(indexHtmlPath)) {
-      app.use(express.static(distPath));
+      app.use(express.static(distPath, { dotfiles: 'allow' }));
       app.get('*', (_req, res) => {
         res.sendFile(indexHtmlPath);
       });

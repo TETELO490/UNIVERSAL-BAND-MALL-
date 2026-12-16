@@ -50,6 +50,7 @@ const ContactPage = lazyWithRetry(() => import('./pages/ContactPage').then(m => 
 const TermsPage = lazyWithRetry(() => import('./pages/TermsPage').then(m => ({ default: m.TermsPage })));
 const PrivacyPolicyPage = lazyWithRetry(() => import('./pages/PrivacyPolicyPage').then(m => ({ default: m.PrivacyPolicyPage })));
 const RefundPolicyPage = lazyWithRetry(() => import('./pages/RefundPolicyPage').then(m => ({ default: m.RefundPolicyPage })));
+const DeleteAccountPage = lazyWithRetry(() => import('./pages/DeleteAccountPage').then(m => ({ default: m.DeleteAccountPage })));
 const StoreDetailPage = lazyWithRetry(() => import('./pages/StoreDetailPage').then(m => ({ default: m.StoreDetailPage })));
 const EventDetailPage = lazyWithRetry(() => import('./pages/EventDetailPage').then(m => ({ default: m.EventDetailPage })));
 const FoodMenuPage = lazyWithRetry(() => import('./pages/FoodMenuPage').then(m => ({ default: m.FoodMenuPage })));
@@ -274,6 +275,9 @@ const AppContent: React.FC = () => {
     }
     if (currentRoute === '/refund' || currentRoute === '/refund-policy' || currentRoute === '/refunds') {
       return <RefundPolicyPage />;
+    }
+    if (currentRoute === '/delete-account' || currentRoute === '/account-deletion') {
+      return <DeleteAccountPage />;
     }
 
     // 2. Register & Signup Pages (ALWAYS accessible)

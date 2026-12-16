@@ -372,9 +372,9 @@ export const EventFoodPreOrderModal: React.FC<EventFoodPreOrderModalProps> = ({
 
       if (paymentMethod === 'PayAt') {
         const payRands = externalAmount > 0 ? externalAmount : totalAmount;
-        if (payRands < 5) {
+        if (payRands < 0.01) {
           setErrorMessage(
-            `Pay@ Gateway requires a minimum external payment of R5.00. Remaining total is R${payRands.toFixed(2)}.`
+            `Pay@ Gateway requires at least R0.01 (1 cent). Remaining total is R${payRands.toFixed(2)} — use Wallet for R0.00 orders.`
           );
           setIsSubmitting(false);
           return;

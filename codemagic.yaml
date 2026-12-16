@@ -1,6 +1,6 @@
 workflows:
   android-universal-band:
-    name: Universal Band Android APK
+    name: Universal Band Android Play Store AAB & APK
     max_build_duration: 60
     instance_type: mac_mini_m2
     environment:
@@ -38,18 +38,25 @@ workflows:
             cp -f google-services.json android/app/google-services.json
           fi
           npx cap sync android
-      - name: Set Android SDK location
+      - name: Set Android SDK location & Keystore
         script: |
           SDK_DIR="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Library/Android/sdk}}"
           echo "sdk.dir=$SDK_DIR" > android/local.properties
           echo "Using Android SDK at: $SDK_DIR"
-      - name: Build Android APK
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release-keystore.jks
+            export ANDROID_KEYSTORE_PATH="/tmp/release-keystore.jks"
+          fi
+      - name: Build Play Store Android App Bundle (.aab) and Test APK
         script: |
           cd android
-          ls -la
           chmod +x gradlew
-          ./gradlew assembleDebug --no-daemon --stacktrace
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ] && [ -z "$ANDROID_KEYSTORE_PATH" ]; then
+            export ANDROID_KEYSTORE_PATH="/tmp/release-keystore.jks"
+          fi
+          ./gradlew bundleRelease assembleDebug --no-daemon --stacktrace
     artifacts:
+      - android/app/build/outputs/bundle/release/*.aab
       - android/app/build/outputs/**/*.apk
       - android/app/build/outputs/**/*.aab
     publishing:

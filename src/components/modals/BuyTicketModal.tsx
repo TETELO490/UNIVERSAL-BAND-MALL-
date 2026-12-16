@@ -166,11 +166,11 @@ export const BuyTicketModal: React.FC = () => {
     setError(null);
 
     if (paymentMode === 'payat') {
-      if (totalCost < 5) {
+      if (totalCost < 0.01) {
         setError(
-          `Pay@ Gateway requires a minimum payment of R5.00 (500 cents). Your total is R${totalCost.toFixed(
+          `Pay@ Gateway requires at least R0.01 (1 cent). Your total is R${totalCost.toFixed(
             2
-          )}. Increase ticket quantity to 5+ or use Capitec / Wallet.`
+          )} — select Wallet to claim a R0.00 pass.`
         );
         setLoading(false);
         return;
@@ -580,9 +580,9 @@ export const BuyTicketModal: React.FC = () => {
             <p className="text-[11px] text-gray-300 leading-snug">
               Tapping <strong className="text-[#FACC15]">Pay with Pay@ Gateway</strong> creates a secure checkout session and redirects you to Pay@ Gateway to pay <strong className="text-white">R{totalCost.toFixed(2)}</strong> using <strong className="text-white">Card, EFT, or QR</strong>.
             </p>
-            {totalCost < 5 && (
+            {totalCost < 0.01 && (
               <p className="text-[11px] text-amber-300 bg-amber-500/10 border border-amber-500/30 rounded-lg px-2.5 py-1.5 font-semibold">
-                Pay@ Gateway minimum payment is R5.00 (500 cents). Increase quantity to 5+ or use Capitec / Wallet for R{totalCost.toFixed(2)}.
+                Pay@ Gateway requires at least R0.01 (1 cent). Use Wallet for free R0.00 test passes.
               </p>
             )}
           </div>
