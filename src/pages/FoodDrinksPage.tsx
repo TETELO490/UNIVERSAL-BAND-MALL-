@@ -22,6 +22,7 @@ import {
   Minus,
   User,
   Package,
+  MessageSquare,
 } from 'lucide-react';
 import { MallOrderSuccessModal } from '../components/mall/MallOrderSuccessModal';
 import { StoreCartDrawer } from '../components/mall/StoreCartDrawer';
@@ -52,6 +53,7 @@ export const FoodDrinksPage: React.FC = () => {
   const [loading, setLoading] = useState<boolean>(true);
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedMallOrder, setSelectedMallOrder] = useState<MallOrder | null>(null);
+  const [orderModalSubMode, setOrderModalSubMode] = useState<'summary' | 'map' | 'chat'>('summary');
   const [checkoutStore, setCheckoutStore] = useState<{ id: string; name: string; location?: string; ownerId?: string } | null>(null);
 
   const currentId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
@@ -243,39 +245,81 @@ export const FoodDrinksPage: React.FC = () => {
       {/* Active Delivery Orders Banner */}
       {activeCustomerDeliveries.length > 0 && (
         <div className="mb-4 space-y-2">
-          {activeCustomerDeliveries.map((ord) => (
-            <div
-              key={ord.id}
-              onClick={() => setSelectedMallOrder(ord)}
-              className="bg-gradient-to-r from-blue-900/60 to-indigo-950/80 border border-blue-400/40 rounded-2xl p-3 shadow-lg flex items-center justify-between cursor-pointer hover:border-[#FACC15] transition active:scale-95"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center shrink-0">
-                  <Bike className="w-5 h-5 text-[#FACC15]" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-black text-white">{ord.storeName}</span>
-                    <span className="text-[9px] font-bold px-1.5 py-0.5 bg-blue-500 text-white rounded uppercase">
-                      {ord.status === 'out_for_delivery' || ord.status === 'collected_by_driver'
-                        ? 'On The Way'
-                        : ord.deliveryDriverName
-                        ? 'Driver Assigned'
-                        : ord.status === 'ready_for_pickup'
-                        ? 'Ready For Driver'
-                        : 'Preparing'}
-                    </span>
+          {activeCustomerDeliveries.map((ord) => {
+            const unreadMsgs = (ord.deliveryMessages || []).filter((m) => {
+              if (m.senderRole !== 'driver') return false;
+              if (!ord.lastDeliveryCustomerReadAt) return true;
+              return m.timestamp > ord.lastDeliveryCustomerReadAt;
+            }).length;
+
+            return (
+              <div
+                key={ord.id}
+                onClick={() => {
+                  setOrderModalSubMode('summary');
+                  setSelectedMallOrder(ord);
+                }}
+                className="bg-gradient-to-r from-blue-900/60 to-indigo-950/80 border border-blue-400/40 rounded-2xl p-3 shadow-lg space-y-2.5 cursor-pointer hover:border-[#FACC15] transition"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-10 h-10 rounded-xl bg-blue-600/30 border border-blue-400/40 flex items-center justify-center shrink-0">
+                      <Bike className="w-5 h-5 text-[#FACC15]" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-black text-white truncate">{ord.storeName}</span>
+                        <span className="text-[9px] font-bold px-1.5 py-0.5 bg-blue-500 text-white rounded uppercase">
+                          {ord.status === 'out_for_delivery' || ord.status === 'collected_by_driver'
+                            ? 'On The Way'
+                            : ord.deliveryDriverName
+                            ? 'Driver Assigned'
+                            : ord.status === 'ready_for_pickup'
+                            ? 'Ready For Driver'
+                            : 'Preparing'}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-gray-300 mt-0.5 truncate">
+                        {ord.deliveryDriverName
+                          ? `Driver ${ord.deliveryDriverName} • Track live location & chat`
+                          : 'View delivery PIN, live map & chat'}
+                      </p>
+                    </div>
                   </div>
-                  <p className="text-[11px] text-gray-300 mt-0.5">
-                    {ord.deliveryDriverName
-                      ? `Driver ${ord.deliveryDriverName} · View delivery PIN & order details`
-                      : 'View delivery PIN & order details (show Profile ONE QR on drop-off)'}
-                  </p>
+                  <ChevronRight className="w-4 h-4 text-gray-400 shrink-0" />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOrderModalSubMode('map');
+                      setSelectedMallOrder(ord);
+                    }}
+                    className="py-2 px-2.5 rounded-xl bg-[#0D47A1] hover:bg-blue-800 text-white font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MapPin className="w-3.5 h-3.5 text-[#FACC15]" />
+                    <span>Live Driver Map</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setOrderModalSubMode('chat');
+                      setSelectedMallOrder(ord);
+                    }}
+                    className="py-2 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white font-black text-[11px] flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <MessageSquare className="w-3.5 h-3.5" />
+                    <span>
+                      Chat &amp; VNs{unreadMsgs > 0 ? ` (${unreadMsgs})` : ''}
+                    </span>
+                  </button>
                 </div>
               </div>
-              <ChevronRight className="w-4 h-4 text-gray-400" />
-            </div>
-          ))}
+            );
+          })}
         </div>
       )}
 
@@ -904,7 +948,11 @@ export const FoodDrinksPage: React.FC = () => {
         <MallOrderSuccessModal
           order={selectedMallOrder}
           isOpen={Boolean(selectedMallOrder)}
-          onClose={() => setSelectedMallOrder(null)}
+          initialSubModal={orderModalSubMode}
+          onClose={() => {
+            setSelectedMallOrder(null);
+            setOrderModalSubMode('summary');
+          }}
         />
       )}
     </div>

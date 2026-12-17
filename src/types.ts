@@ -1,3 +1,11 @@
+export type DeliveryOptionType = 'on_road' | 'house' | 'call_out';
+
+export interface DeliveryPricingConfig {
+  onRoad: number;
+  house: number;
+  callOut: number;
+}
+
 export interface Store {
   id: string;
   name: string;
@@ -12,6 +20,7 @@ export interface Store {
   lat?: number;
   lng?: number;
   googleMapsUrl?: string;
+  deliveryPrices?: Partial<DeliveryPricingConfig>;
 }
 
 export interface EventItem {
@@ -454,6 +463,8 @@ export interface MallOrder {
   
   // Delivery & Live GPS Coordinate Fields
   collectionMethod: 'COLLECTION' | 'DELIVERY';
+  deliveryType?: DeliveryOptionType;
+  deliveryTypeLabel?: string;
   deliveryAddress?: string;
   deliveryPhone?: string;
   deliveryFee?: number;
@@ -512,6 +523,21 @@ export interface MallOrder {
     gps?: { lat: number; lng: number };
     notes?: string;
   };
+  deliveryMessages?: DeliveryChatMessage[];
+  lastDeliveryCustomerReadAt?: string;
+  lastDeliveryDriverReadAt?: string;
+}
+
+export interface DeliveryChatMessage {
+  id: string;
+  orderId: string;
+  senderRole: 'customer' | 'driver';
+  senderId: string;
+  senderName: string;
+  text: string;
+  audioUrl?: string;
+  audioDurationSec?: number;
+  timestamp: string;
 }
 
 

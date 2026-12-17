@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { CartItem } from '../../types';
+import { CartItem, DeliveryOptionType } from '../../types';
 
 import {
   X,
@@ -22,9 +22,16 @@ import {
   Loader2,
   Utensils,
   Zap,
+  Truck,
+  Home,
+  PhoneCall,
 } from 'lucide-react';
 import { LocationPickerModal } from '../modals/LocationPickerModal';
-import { MALL_FEES, calculatePlatformFee } from '../../utils/mallFees';
+import {
+  MALL_FEES,
+  DELIVERY_OPTION_META,
+  resolveStoreDeliveryPricing,
+} from '../../utils/mallFees';
 import {
   formatGeolocationError,
   isBannedLocation,
@@ -69,6 +76,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     currentWalletBalance,
     setActiveModal,
     checkIsStoreOnline,
+    deliveryPricing,
   } = useApp();
 
   const isStoreOnline = checkIsStoreOnline(storeId);
@@ -96,6 +104,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
     return tomorrow.toISOString().split('T')[0];
   });
   const [checkoutType, setCheckoutType] = useState<'COLLECTION' | 'DELIVERY'>('COLLECTION');
+  const [deliveryType, setDeliveryType] = useState<DeliveryOptionType>('on_road');
   const [deliveryAddress, setDeliveryAddress] = useState<string>(() => {
     try {
       return localStorage.getItem('ub_customer_delivery_address') || '';
@@ -299,9 +308,13 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
   if (!isOpen) return null;
 
+  const currentStore = stores.find((s) => s.id === storeId);
+  const storeDeliveryPrices = resolveStoreDeliveryPricing(currentStore, deliveryPricing);
+  const selectedDeliveryMeta = DELIVERY_OPTION_META[deliveryType];
+  const selectedDeliveryPrice = storeDeliveryPrices[selectedDeliveryMeta.key];
   const totalQuantity = cartSummary.totalQuantity;
   const subtotal = cartSummary.subtotal;
-  const deliveryFee = checkoutType === 'DELIVERY' ? MALL_FEES.DEFAULT_DELIVERY_FEE : 0;
+  const deliveryFee = checkoutType === 'DELIVERY' ? selectedDeliveryPrice : 0;
   const platformFee = cartSummary.platformFee;
   const total = cartSummary.total + deliveryFee;
 
@@ -440,6 +453,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         collectionDate: chosenDate,
         walletDeduction,
         checkoutType,
+        deliveryType: checkoutType === 'DELIVERY' ? deliveryType : undefined,
+        deliveryTypeLabel: checkoutType === 'DELIVERY' ? selectedDeliveryMeta.label : undefined,
         deliveryAddress: checkoutType === 'DELIVERY' ? (realLoc?.address || deliveryAddress) : undefined,
         deliveryPhone: checkoutType === 'DELIVERY' ? deliveryPhone : undefined,
         deliveryFee,
@@ -450,9 +465,9 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
       if (paymentMethod === 'PayAt') {
         const payRands = externalAmount > 0 ? externalAmount : total;
-        if (payRands < 0.01) {
+        if (payRands < 5) {
           setErrorMessage(
-            `Pay@ Gateway requires at least R0.01 (1 cent). Remaining total is R${payRands.toFixed(2)} — pay with Wristband Wallet for R0.00 orders.`
+            `Pay@ Gateway requires at least R5.00. Remaining total is R${payRands.toFixed(2)} — pay with Wristband Wallet for orders under R5.00.`
           );
           setIsSubmitting(false);
           return;
@@ -562,6 +577,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
         paymentMethod: 'wallet',
         walletAmountToDeduct: total,
         checkoutType: orderPayload.checkoutType,
+        deliveryType: orderPayload.deliveryType,
+        deliveryTypeLabel: orderPayload.deliveryTypeLabel,
         deliveryAddress: orderPayload.deliveryAddress,
         deliveryPhone: orderPayload.deliveryPhone,
         deliveryFee: orderPayload.deliveryFee,
@@ -1008,8 +1025,88 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
 
               {checkoutType === 'DELIVERY' && (
-                <div className="bg-gray-50 rounded-2xl p-3.5 border border-gray-200 space-y-2.5">
-                  <div className="flex items-center justify-between">
+                <div className="bg-gray-50 rounded-2xl p-3.5 border border-gray-200 space-y-3">
+                  {/* 3-Tier Delivery Option Selector */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-black text-gray-800 flex items-center gap-1.5">
+                        <Truck className="w-3.5 h-3.5 text-[#0D47A1]" />
+                        <span>Choose Delivery Option *</span>
+                      </label>
+                      <span className="text-[10px] font-bold text-[#0D47A1]">3 Options</span>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      {(
+                        [
+                          {
+                            id: 'on_road' as DeliveryOptionType,
+                            icon: Truck,
+                            price: storeDeliveryPrices.onRoad,
+                            ...DELIVERY_OPTION_META.on_road,
+                          },
+                          {
+                            id: 'house' as DeliveryOptionType,
+                            icon: Home,
+                            price: storeDeliveryPrices.house,
+                            ...DELIVERY_OPTION_META.house,
+                          },
+                          {
+                            id: 'call_out' as DeliveryOptionType,
+                            icon: PhoneCall,
+                            price: storeDeliveryPrices.callOut,
+                            ...DELIVERY_OPTION_META.call_out,
+                          },
+                        ] as const
+                      ).map((opt) => {
+                        const Icon = opt.icon;
+                        const isSelected = deliveryType === opt.id;
+                        return (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => setDeliveryType(opt.id)}
+                            className={`w-full p-2.5 rounded-xl border-2 text-left transition flex items-center justify-between gap-2.5 cursor-pointer ${
+                              isSelected
+                                ? 'bg-blue-50 border-[#0D47A1] shadow-sm'
+                                : 'bg-white border-gray-200 hover:border-gray-300'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5 min-w-0">
+                              <div
+                                className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+                                  isSelected
+                                    ? 'bg-[#0D47A1] text-white'
+                                    : 'bg-gray-100 text-gray-600'
+                                }`}
+                              >
+                                <Icon className="w-4 h-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="text-xs font-black text-gray-900 truncate">
+                                  {opt.label}
+                                </div>
+                                <div className="text-[10px] text-gray-500 leading-tight">
+                                  {opt.description}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={`text-xs font-black px-2.5 py-1 rounded-lg shrink-0 font-mono ${
+                                isSelected
+                                  ? 'bg-[#0D47A1] text-white'
+                                  : 'bg-gray-100 text-gray-900'
+                              }`}
+                            >
+                              R{opt.price.toFixed(2)}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between pt-1 border-t border-gray-200">
                     <label className="text-xs font-black text-gray-800 flex items-center gap-1.5">
                       <MapPin className="w-3.5 h-3.5 text-[#D32F2F]" />
                       <span>Delivery Drop-off Address</span>
@@ -1215,7 +1312,7 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
 
                   {checkoutType === 'DELIVERY' && (
                     <div className="flex items-center justify-between">
-                        <span>Delivery Fee:</span>
+                        <span>Delivery Fee ({selectedDeliveryMeta.label}):</span>
                         <span className="font-bold text-[#D32F2F]">R{deliveryFee.toFixed(2)}</span>
                     </div>
                   )}
@@ -1391,6 +1488,8 @@ export const StoreCartDrawer: React.FC<StoreCartDrawerProps> = ({
               walletAmountToDeduct: p.walletDeduction,
               customItems: orderItems.length > 0 ? orderItems : undefined,
               checkoutType: p.checkoutType,
+              deliveryType: p.deliveryType,
+              deliveryTypeLabel: p.deliveryTypeLabel,
               deliveryAddress: p.deliveryAddress,
               deliveryPhone: p.deliveryPhone,
               deliveryFee: p.deliveryFee,

@@ -45,9 +45,10 @@ import {
   isSupabaseOAuthCallbackPending,
   setAdminSessionToken,
 } from '../supabase';
-import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment } from '../types';
-import { calculatePlatformFee, getPhoneLookupFeeSplit, MALL_FEES } from '../utils/mallFees';
+import { EventItem, MenuItem, MenuItemDoc, Promoter, Store, Ticket, UserProfile, StoreRequest, WalletDoc, WalletTransaction, AttendanceStatus, AttendanceLog, VendorSale, CartItem, MallOrder, StoreMessage, StoreWorker, StorePresence, NewOrderSoundConfig, AppNotificationBanner, SupportChat, SupportMessage, SupportTicketAttachment, DeliveryOptionType, DeliveryPricingConfig, DeliveryChatMessage } from '../types';
+import { calculatePlatformFee, DEFAULT_DELIVERY_PRICING, getDeliveryOptionLabel, getPhoneLookupFeeSplit, MALL_FEES, normalizeDeliveryPricing } from '../utils/mallFees';
 import { isAlcoholItem } from '../utils/ageHelper';
+import { isBannedLocation, isValidCoordinatePair } from '../utils/gpsHelper';
 import { isAuthorizedAdminEmail, addAuthorizedAdminEmail } from '../utils/cryptoHelper';
 import { safeApiFetch } from '../utils/apiHelper';
 import { formatMovementTime, queueOfflineMovement } from '../utils/attendanceService';
@@ -465,6 +466,8 @@ interface AppContextType {
     keepCart?: boolean;
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
+    deliveryType?: DeliveryOptionType;
+    deliveryTypeLabel?: string;
     deliveryAddress?: string;
     deliveryPhone?: string;
     deliveryFee?: number;
@@ -509,12 +512,22 @@ interface AppContextType {
   openEventFoodPreorder: (event: EventItem) => void;
   acceptOrder: (orderId: string, driver: { id: string; name: string; phone: string; plate: string; photo?: string; lat?: number; lng?: number }) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   updateDriverOrderLocation: (orderId: string, coords: { lat: number; lng: number }) => Promise<void>;
+  sendDeliveryChatMessage: (params: {
+    orderId: string;
+    senderRole: 'customer' | 'driver';
+    text: string;
+    audioUrl?: string;
+    audioDurationSec?: number;
+  }) => Promise<{ success: boolean; message?: DeliveryChatMessage; error?: string }>;
+  markDeliveryChatRead: (orderId: string, role: 'customer' | 'driver') => Promise<void>;
   verifyDriverStorePickup: (scannedCodeOrPin: string, storeId?: string) => Promise<{ success: boolean; message: string; order?: MallOrder; driver?: { name: string; photo: string; plate: string } }>;
   confirmStoreHandoverToDriver: (orderId: string) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   verifyCustomerDelivery: (scannedCodeOrPin: string, driverId?: string, gpsCoords?: { lat: number; lng: number }) => Promise<{ success: boolean; message: string; order?: MallOrder; customerVerified?: boolean }>;
   confirmCustomerDeliveryComplete: (orderId: string) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   markAsOnWay: (orderId: string) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
   markAsDelivered: (orderId: string, proof?: any) => Promise<{ success: boolean; message: string; order?: MallOrder }>;
+  deliveryPricing: DeliveryPricingConfig;
+  updateDeliveryPricing: (pricing: Partial<DeliveryPricingConfig>) => Promise<boolean>;
 }
 
 export const BYPASS_FIVE_ADMIN_LOCKS = true;
@@ -644,7 +657,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed)) {
-          return parsed;
+          const valid = parsed.filter(
+            (e: any) =>
+              e &&
+              e.id !== 'evt_massive_saturday_shutdown' &&
+              !LEGACY_SEED_EVENT_IDS.has(e.id) &&
+              !isEventExpired(e)
+          );
+          if (valid.length !== parsed.length) {
+            localStorage.setItem('ub_local_events', JSON.stringify(valid));
+          }
+          return valid;
         }
       }
     } catch (e) {}
@@ -962,6 +985,63 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (unsub) unsub();
     };
   }, []);
+
+  const [deliveryPricing, setDeliveryPricing] = useState<DeliveryPricingConfig>(() => {
+    try {
+      const saved = localStorage.getItem('ub_delivery_pricing');
+      if (saved) {
+        return normalizeDeliveryPricing(JSON.parse(saved), DEFAULT_DELIVERY_PRICING);
+      }
+    } catch {}
+    return DEFAULT_DELIVERY_PRICING;
+  });
+
+  useEffect(() => {
+    let unsub: (() => void) | null = null;
+    try {
+      unsub = onSnapshot(
+        doc(db, 'app_settings', 'delivery_pricing'),
+        (snap) => {
+          if (snap.exists()) {
+            const data = snap.data() as any;
+            const normalized = normalizeDeliveryPricing(data, DEFAULT_DELIVERY_PRICING);
+            setDeliveryPricing(normalized);
+            try {
+              localStorage.setItem('ub_delivery_pricing', JSON.stringify(normalized));
+            } catch {}
+          }
+        },
+        (err) => {
+          if (isFirestoreQuotaError(err)) markFirestoreQuotaExceeded();
+        }
+      );
+    } catch {}
+    return () => {
+      if (unsub) unsub();
+    };
+  }, []);
+
+  const updateDeliveryPricing = async (pricing: Partial<DeliveryPricingConfig>): Promise<boolean> => {
+    const normalized = normalizeDeliveryPricing(pricing, deliveryPricing);
+    setDeliveryPricing(normalized);
+    try {
+      localStorage.setItem('ub_delivery_pricing', JSON.stringify(normalized));
+    } catch {}
+    try {
+      await setDoc(
+        doc(db, 'app_settings', 'delivery_pricing'),
+        {
+          ...normalized,
+          updatedAt: new Date().toISOString(),
+        },
+        { merge: true }
+      );
+      return true;
+    } catch (e) {
+      console.warn('Could not persist app_settings/delivery_pricing:', e);
+      return false;
+    }
+  };
 
   const updateTymebankPayshapNumber = async (num: string) => {
     const clean = num.trim();
@@ -2511,7 +2591,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (!snapshot.empty) {
             const loadedEvents: EventItem[] = [];
             snapshot.forEach((docSnap) => {
-              if (!LEGACY_SEED_EVENT_IDS.has(docSnap.id)) {
+              if (!LEGACY_SEED_EVENT_IDS.has(docSnap.id) && docSnap.id !== 'evt_massive_saturday_shutdown') {
                 loadedEvents.push({ id: docSnap.id, ...(docSnap.data() as Omit<EventItem, 'id'>) });
               }
             });
@@ -6892,6 +6972,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     keepCart?: boolean;
     eventId?: string;
     checkoutType: 'COLLECTION' | 'DELIVERY';
+    deliveryType?: DeliveryOptionType;
+    deliveryTypeLabel?: string;
     deliveryAddress?: string;
     deliveryPhone?: string;
     deliveryFee?: number;
@@ -6917,6 +6999,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       keepCart,
       eventId,
       checkoutType,
+      deliveryType,
+      deliveryTypeLabel,
       deliveryAddress,
       deliveryPhone,
       deliveryFee,
@@ -7061,6 +7145,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       
       // Delivery & Exact GPS Coordinate Fields
       collectionMethod: checkoutType,
+      deliveryType: checkoutType === 'DELIVERY' ? (deliveryType || 'on_road') : undefined,
+      deliveryTypeLabel:
+        checkoutType === 'DELIVERY'
+          ? (deliveryTypeLabel || getDeliveryOptionLabel(deliveryType || 'on_road'))
+          : undefined,
       deliveryAddress: checkoutType === 'DELIVERY' ? deliveryAddress : undefined,
       deliveryPhone: checkoutType === 'DELIVERY' ? deliveryPhone : undefined,
       deliveryFee: checkoutType === 'DELIVERY' ? deliveryFee : undefined,
@@ -7902,6 +7991,161 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     } catch (e) {}
   };
 
+  // Keep driver's live GPS synced to active deliveries even when DriverDashboardModal is closed or minimized
+  const activeAssignedDriverOrderId = useMemo(() => {
+    const uid = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+    if (!uid) return '';
+    const active = mallOrders.find(
+      (o) =>
+        o.collectionMethod === 'DELIVERY' &&
+        o.deliveryDriverId === uid &&
+        (o.status === 'driver_assigned' ||
+          o.status === 'collected_by_driver' ||
+          o.status === 'out_for_delivery')
+    );
+    return active?.id || '';
+  }, [mallOrders, currentUser?.id]);
+
+  useEffect(() => {
+    if (!activeAssignedDriverOrderId || typeof navigator === 'undefined' || !navigator.geolocation) return;
+    let cancelled = false;
+    let lastPushedAt = 0;
+
+    const broadcastLocation = (lat: number, lng: number) => {
+      if (cancelled || isBannedLocation(lat, lng) || !isValidCoordinatePair(lat, lng)) return;
+      const now = Date.now();
+      if (now - lastPushedAt < 4500) return;
+      lastPushedAt = now;
+      void updateDriverOrderLocation(activeAssignedDriverOrderId, { lat, lng });
+    };
+
+    const pollOnce = () => {
+      navigator.geolocation.getCurrentPosition(
+        (pos) => broadcastLocation(pos.coords.latitude, pos.coords.longitude),
+        () => {},
+        { enableHighAccuracy: true, timeout: 4500, maximumAge: 0 }
+      );
+    };
+
+    pollOnce();
+    const watchId = navigator.geolocation.watchPosition(
+      (pos) => broadcastLocation(pos.coords.latitude, pos.coords.longitude),
+      () => {},
+      { enableHighAccuracy: true, maximumAge: 0, timeout: 15000 }
+    );
+    const intervalId = setInterval(pollOnce, 5000);
+
+    return () => {
+      cancelled = true;
+      navigator.geolocation.clearWatch(watchId);
+      clearInterval(intervalId);
+    };
+  }, [activeAssignedDriverOrderId]);
+
+  // --- Delivery Chat & Voice Notes (Active strictly during delivery service period) ---
+  const sendDeliveryChatMessage = async (params: {
+    orderId: string;
+    senderRole: 'customer' | 'driver';
+    text: string;
+    audioUrl?: string;
+    audioDurationSec?: number;
+  }): Promise<{ success: boolean; message?: DeliveryChatMessage; error?: string }> => {
+    const cleanText = (params.text || '').trim();
+    if (!cleanText && !params.audioUrl) {
+      return { success: false, error: 'Please type a message or record a voice note.' };
+    }
+
+    let order = mallOrders.find((o) => o.id === params.orderId);
+    if (!order) {
+      try {
+        const snap = await getDoc(doc(db, 'mall_orders', params.orderId));
+        if (snap.exists()) order = { id: snap.id, ...(snap.data() as any) } as MallOrder;
+      } catch {}
+    }
+
+    if (!order || order.collectionMethod !== 'DELIVERY') {
+      return { success: false, error: 'Delivery order not found.' };
+    }
+
+    if (order.status === 'delivered' || order.status === 'collected' || order.status === 'cancelled') {
+      return {
+        success: false,
+        error: 'Delivery is already completed. Chat and voice notes are only active during the delivery service.',
+      };
+    }
+
+    const nowIso = new Date().toISOString();
+    const senderName =
+      params.senderRole === 'driver'
+        ? order.deliveryDriverName || currentUser?.fullName || currentUser?.name || 'Driver'
+        : order.customerName || currentUser?.fullName || currentUser?.name || 'Customer';
+    const senderId =
+      params.senderRole === 'driver'
+        ? order.deliveryDriverId || currentUser?.id || 'driver'
+        : order.customerId || currentUser?.id || 'customer';
+
+    const newMsg = cleanForFirestore({
+      id: `dmsg_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      orderId: order.id,
+      senderRole: params.senderRole,
+      senderId,
+      senderName,
+      text: cleanText || (params.audioUrl ? '🎤 Voice note' : ''),
+      audioUrl: params.audioUrl,
+      audioDurationSec: params.audioDurationSec,
+      timestamp: nowIso,
+    }) as DeliveryChatMessage;
+
+    const existingMsgs = Array.isArray(order.deliveryMessages) ? order.deliveryMessages : [];
+    let nextMsgs: DeliveryChatMessage[] = [...existingMsgs, newMsg];
+
+    // Guard document size under ~820KB by trimming oldest audio blobs if many long VNs accumulate
+    if (estimateDocByteSize({ ...order, deliveryMessages: nextMsgs }) > 820_000 && nextMsgs.length > 4) {
+      nextMsgs = nextMsgs.map((m, idx) =>
+        idx < nextMsgs.length - 4 && m.audioUrl
+          ? { ...m, audioUrl: undefined, text: m.text || '🎤 Voice note (archived)' }
+          : m
+      );
+    }
+
+    const readPatch =
+      params.senderRole === 'customer'
+        ? { lastDeliveryCustomerReadAt: nowIso }
+        : { lastDeliveryDriverReadAt: nowIso };
+
+    setMallOrders((prev) =>
+      prev.map((o) =>
+        o.id === order!.id ? { ...o, deliveryMessages: nextMsgs, ...readPatch } : o
+      )
+    );
+
+    try {
+      await setDoc(
+        doc(db, 'mall_orders', order.id),
+        cleanForFirestore({ deliveryMessages: nextMsgs, ...readPatch }),
+        { merge: true }
+      );
+      return { success: true, message: newMsg };
+    } catch (e: any) {
+      console.warn('Could not persist delivery chat message:', e);
+      return { success: false, error: 'Failed to send message. Please check your connection.' };
+    }
+  };
+
+  const markDeliveryChatRead = async (orderId: string, role: 'customer' | 'driver'): Promise<void> => {
+    if (!orderId) return;
+    const nowIso = new Date().toISOString();
+    const patch =
+      role === 'customer'
+        ? { lastDeliveryCustomerReadAt: nowIso }
+        : { lastDeliveryDriverReadAt: nowIso };
+
+    setMallOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...patch } : o)));
+    try {
+      await setDoc(doc(db, 'mall_orders', orderId), patch, { merge: true });
+    } catch {}
+  };
+
   // --- Step 6: Store Scans Driver QR Code ---
   const verifyDriverStorePickup = async (
     scannedCodeOrPin: string,
@@ -8408,12 +8652,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         markOrderReady,
         acceptOrder,
         updateDriverOrderLocation,
+        sendDeliveryChatMessage,
+        markDeliveryChatRead,
         verifyDriverStorePickup,
         confirmStoreHandoverToDriver,
         verifyCustomerDelivery,
         confirmCustomerDeliveryComplete,
         markAsOnWay,
         markAsDelivered,
+        deliveryPricing,
+        updateDeliveryPricing,
         eventPreorderEvent,
         setEventPreorderEvent,
         openEventFoodPreorder,

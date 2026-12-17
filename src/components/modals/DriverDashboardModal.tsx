@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MallOrder } from '../../types';
-import { resolveDeliveryFee } from '../../utils/mallFees';
+import { resolveDeliveryFee, getDeliveryOptionLabel } from '../../utils/mallFees';
 import { normalizePhoneDigits } from '../../utils/customerQr';
 import { isBannedLocation, isValidCoordinatePair, parseCoordsFromAddress } from '../../utils/gpsHelper';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
 import Scanner from '../Scanner';
 import { DriverMapModal } from './DriverMapModal';
+import { DeliveryLiveChatModal } from '../mall/DeliveryLiveChatModal';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   X,
@@ -20,6 +21,7 @@ import {
   ShoppingBag,
   ShieldCheck,
   ArrowRight,
+  MessageSquare,
 } from 'lucide-react';
 
 interface DriverDashboardModalProps {
@@ -73,6 +75,7 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
 
   // Map state & live 5-second driver coords
   const [showMapModal, setShowMapModal] = useState<boolean>(false);
+  const [showChatModal, setShowChatModal] = useState<boolean>(false);
   const [mapTargetOrderId, setMapTargetOrderId] = useState<string | null>(null);
   const [liveDriverGps, setLiveDriverGps] = useState<{ lat: number; lng: number } | null>(null);
 
@@ -128,6 +131,14 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
           o.status !== 'cancelled'
       )
     : undefined;
+
+  const unreadCustomerChatCount = activeDelivery
+    ? (activeDelivery.deliveryMessages || []).filter((m) => {
+        if (m.senderRole !== 'customer') return false;
+        if (!activeDelivery.lastDeliveryDriverReadAt) return true;
+        return m.timestamp > activeDelivery.lastDeliveryDriverReadAt;
+      }).length
+    : 0;
 
   // Background 5-second live GPS tracking whenever this driver has an active delivery run
   useEffect(() => {
@@ -547,6 +558,9 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
                       <span className="text-xs font-black text-emerald-600 bg-emerald-50 px-2.5 py-1 rounded-full border border-emerald-200 inline-block">
                         +R{resolveDeliveryFee(ord.deliveryFee).toFixed(2)} Fee
                       </span>
+                      <span className="text-[9px] font-black text-[#0D47A1] bg-blue-50 px-2 py-0.5 rounded-full border border-blue-200 block mt-1">
+                        {getDeliveryOptionLabel(ord.deliveryType, ord.deliveryTypeLabel)}
+                      </span>
                       <span className="text-[10px] text-gray-500 font-mono block mt-0.5">{ord.orderNumber}</span>
                     </div>
                   </div>
@@ -658,9 +672,14 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
                           {activeDelivery.storeLocation || 'Universal Band Mall Food Court'}
                         </p>
                       </div>
-                      <span className="bg-blue-50 text-[#0D47A1] text-xs font-black px-2.5 py-1 rounded-xl border border-blue-200">
-                        +R{resolveDeliveryFee(activeDelivery.deliveryFee).toFixed(2)}
-                      </span>
+                      <div className="text-right">
+                        <span className="bg-blue-50 text-[#0D47A1] text-xs font-black px-2.5 py-1 rounded-xl border border-blue-200 inline-block">
+                          +R{resolveDeliveryFee(activeDelivery.deliveryFee).toFixed(2)}
+                        </span>
+                        <span className="text-[9px] font-black text-[#0D47A1] block mt-1">
+                          {getDeliveryOptionLabel(activeDelivery.deliveryType, activeDelivery.deliveryTypeLabel)}
+                        </span>
+                      </div>
                     </div>
 
                     {/* Navigation Buttons */}
@@ -698,6 +717,19 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
                       </button>
                     </div>
 
+                    {/* Customer Chat & Voice Notes Launcher */}
+                    <button
+                      type="button"
+                      onClick={() => setShowChatModal(true)}
+                      className="w-full py-2.5 px-3 bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                    >
+                      <MessageSquare className="w-4 h-4 text-[#FACC15]" />
+                      <span>
+                        Chat &amp; Voice Notes with {activeDelivery.customerName}
+                        {unreadCustomerChatCount > 0 ? ` (${unreadCustomerChatCount} new)` : ''}
+                      </span>
+                    </button>
+
                     {/* STORE PICKUP QR & PIN PASS (Shop worker/owner scans QR OR checks PIN) */}
                     <div className="bg-blue-50/70 border-2 border-[#0D47A1]/30 rounded-2xl p-4 flex flex-col items-center justify-center text-center space-y-2.5">
                       <span className="text-xs font-black text-[#0D47A1] uppercase tracking-wider">
@@ -733,8 +765,8 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
                         <Bike className="w-3.5 h-3.5" />
                         <span>Food in Hand • On The Way</span>
                       </span>
-                      <span className="text-xs font-black text-emerald-700">
-                        +R{resolveDeliveryFee(activeDelivery.deliveryFee).toFixed(2)} Fee
+                      <span className="text-xs font-black text-emerald-700 text-right">
+                        +R{resolveDeliveryFee(activeDelivery.deliveryFee).toFixed(2)} Fee • {getDeliveryOptionLabel(activeDelivery.deliveryType, activeDelivery.deliveryTypeLabel)}
                       </span>
                     </div>
 
@@ -797,6 +829,18 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
                           <span>Leaflet Route Map</span>
                         </button>
                       </div>
+
+                      <button
+                        type="button"
+                        onClick={() => setShowChatModal(true)}
+                        className="w-full py-2.5 px-3 bg-[#0D47A1] hover:bg-blue-900 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow-sm"
+                      >
+                        <MessageSquare className="w-4 h-4 text-[#FACC15]" />
+                        <span>
+                          Chat &amp; Voice Notes with Customer
+                          {unreadCustomerChatCount > 0 ? ` (${unreadCustomerChatCount} new)` : ''}
+                        </span>
+                      </button>
                     </div>
 
                     {/* Order Items Summary */}
@@ -1007,6 +1051,8 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
         <DriverMapModal
           isOpen={showMapModal}
           onClose={() => setShowMapModal(false)}
+          viewerRole="driver"
+          orderId={liveMapOrder.id}
           orderNumber={liveMapOrder.orderNumber}
           orderStatus={liveMapOrder.status}
           storeLat={liveMapEndpoints.storeLat}
@@ -1015,11 +1061,32 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
           customerLng={liveMapEndpoints.customerLng}
           driverLat={liveDriverGps?.lat ?? liveMapOrder.driverLat}
           driverLng={liveDriverGps?.lng ?? liveMapOrder.driverLng}
+          driverName={liveMapOrder.deliveryDriverName || driverName}
           storeLabel={liveMapOrder.storeName || liveMapOrder.storeLocation}
           customerLabel={liveMapOrder.deliveryAddress || liveMapOrder.customerName}
+          unreadChatCount={unreadCustomerChatCount}
+          onOpenChat={() => {
+            setShowMapModal(false);
+            setShowChatModal(true);
+          }}
           onDriverLocationUpdate={(coords) => {
             setLiveDriverGps({ lat: coords.lat, lng: coords.lng });
             void updateDriverOrderLocation(liveMapOrder.id, { lat: coords.lat, lng: coords.lng });
+          }}
+        />
+      )}
+
+      {/* Driver <-> Customer Real-Time Chat & Voice Notes */}
+      {showChatModal && activeDelivery && (
+        <DeliveryLiveChatModal
+          order={activeDelivery}
+          isOpen={showChatModal}
+          onClose={() => setShowChatModal(false)}
+          viewerRole="driver"
+          onOpenLiveMap={() => {
+            setShowChatModal(false);
+            setMapTargetOrderId(activeDelivery.id);
+            setShowMapModal(true);
           }}
         />
       )}

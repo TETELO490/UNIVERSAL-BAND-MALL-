@@ -39,6 +39,8 @@ import {
   RefreshCw,
   Fingerprint,
 } from 'lucide-react';
+import { MallOrderSuccessModal } from '../components/mall/MallOrderSuccessModal';
+import { MallOrder } from '../types';
 
 export const ProfilePage: React.FC = () => {
   const {
@@ -58,6 +60,7 @@ export const ProfilePage: React.FC = () => {
   const [isDeletingAccount, setIsDeletingAccount] = useState(false);
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [deleteAccountError, setDeleteAccountError] = useState<string | null>(null);
+  const [selectedProfileOrder, setSelectedProfileOrder] = useState<MallOrder | null>(null);
   const [liveReservations, setLiveReservations] = useState<any[]>([]);
 
   const isUserLoggedIn = Boolean(
@@ -659,10 +662,12 @@ export const ProfilePage: React.FC = () => {
                     ord.items && ord.items.length > 1
                       ? `${firstItem} +${ord.items.length - 1} more`
                       : firstItem;
+                  const isActiveDelivery = ord.collectionMethod === 'DELIVERY' && !isDone && ord.status !== 'cancelled';
                   return (
                     <div
                       key={`ord-${ord.id}`}
-                      className="min-h-[44px] bg-black/40 rounded-xl px-3 py-2.5 border border-white/5 flex items-center justify-between gap-3"
+                      onClick={() => setSelectedProfileOrder(ord)}
+                      className="min-h-[44px] bg-black/40 hover:bg-black/60 rounded-xl px-3 py-2.5 border border-white/5 hover:border-[#FACC15]/40 flex items-center justify-between gap-3 cursor-pointer transition"
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         <ShoppingBag className="w-4 h-4 text-[#FACC15] shrink-0" />
@@ -673,6 +678,11 @@ export const ProfilePage: React.FC = () => {
                           <p className="text-[11px] text-gray-400 truncate">
                             {ord.storeName} · {ord.orderNumber} · {ord.collectionMethod === 'DELIVERY' ? 'Delivery' : 'Collection'}
                           </p>
+                          {isActiveDelivery && (
+                            <span className="inline-block mt-0.5 text-[10px] font-black text-emerald-400">
+                              Tap for Live Driver Map &amp; Chat / VNs
+                            </span>
+                          )}
                         </div>
                       </div>
                       <div className="text-right shrink-0">
@@ -1003,6 +1013,14 @@ export const ProfilePage: React.FC = () => {
           <ChevronRight className="w-4 h-4 text-red-500/50" />
         </button>
       </div>
+
+      {selectedProfileOrder && (
+        <MallOrderSuccessModal
+          order={selectedProfileOrder}
+          isOpen={Boolean(selectedProfileOrder)}
+          onClose={() => setSelectedProfileOrder(null)}
+        />
+      )}
     </div>
   );
 };

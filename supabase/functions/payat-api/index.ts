@@ -518,8 +518,7 @@ Deno.serve(async (req: Request) => {
 
     if (req.method === "POST" && ["/api/create-payment", "/api/payat/create-checkout", "/api/payat/create-payment"].includes(route)) {
       const rands = Number(body.amountInRands ?? body.amount);
-      // Production minimum was R5.00; temporarily lowered to R0.01 for testing.
-      if (!Number.isFinite(rands) || rands < 0.01 || rands > 100000) return reply({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 0.01 ? `Pay@ minimum is R0.01 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
+      if (!Number.isFinite(rands) || rands < 5 || rands > 100000) return reply({ success: false, code: "AMOUNT_BELOW_MINIMUM", error: !Number.isFinite(rands) || rands <= 0 ? "Invalid amount." : rands < 5 ? `Pay@ minimum is R5.00 (current R${rands.toFixed(2)}).` : "Maximum is R100,000." }, 400);
       const caller = await verifyCaller(req), isAdmin = Boolean(caller?.isAdmin);
       const env = await resolveEnv(isAdmin ? body.mode : undefined);
       const envMid = (Deno.env.get("PAYAT_MERCHANT_ID") || "").trim(), bodyMid = String((isAdmin ? body.merchantId : "") || env.publicSettings?.merchantId || "").trim();

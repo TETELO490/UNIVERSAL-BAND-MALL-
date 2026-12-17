@@ -17,12 +17,14 @@ import {
   MapPin,
   Navigation,
   ExternalLink,
+  Truck,
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { fileToBase64 } from '../../utils/imageUploadHelper';
 import { generateStoreSignboard } from '../../utils/signboardGenerator';
 import { formatGeolocationError, isBannedLocation, isValidCoordinatePair } from '../../utils/gpsHelper';
 import { ensureLocationPermission, ensurePhotosPermission } from '../../utils/nativePermissions';
+import { DEFAULT_DELIVERY_PRICING } from '../../utils/mallFees';
 
 const CATEGORIES = [
   'Nightclub & Lounge',
@@ -45,6 +47,7 @@ export const StoreManagerModal: React.FC = () => {
     addNewStore,
     updateStore,
     deleteStore,
+    deliveryPricing,
   } = useApp();
 
   const isUserLoggedIn = Boolean(
@@ -71,6 +74,9 @@ export const StoreManagerModal: React.FC = () => {
   const [category, setCategory] = useState(CATEGORIES[0]);
   const [location, setLocation] = useState('Central Hub');
   const [description, setDescription] = useState('');
+  const [onRoadPrice, setOnRoadPrice] = useState<string>('');
+  const [housePrice, setHousePrice] = useState<string>('');
+  const [callOutPrice, setCallOutPrice] = useState<string>('');
 
   // Uploaded base64 image string (pure user-uploaded image)
   const [uploadedImage, setUploadedImage] = useState<string>('');
@@ -139,11 +145,29 @@ export const StoreManagerModal: React.FC = () => {
       setImageFileName('Current Store Photo');
       setApply3DSignboard(false);
       setSignboardImage('');
+      setOnRoadPrice(
+        editingStore.deliveryPrices?.onRoad !== undefined
+          ? String(editingStore.deliveryPrices.onRoad)
+          : String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad)
+      );
+      setHousePrice(
+        editingStore.deliveryPrices?.house !== undefined
+          ? String(editingStore.deliveryPrices.house)
+          : String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house)
+      );
+      setCallOutPrice(
+        editingStore.deliveryPrices?.callOut !== undefined
+          ? String(editingStore.deliveryPrices.callOut)
+          : String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut)
+      );
     } else {
       setName('');
       setCategory(CATEGORIES[0]);
       setLocation('');
       setDescription('');
+      setOnRoadPrice(String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad));
+      setHousePrice(String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house));
+      setCallOutPrice(String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut));
       setVendorLat(null);
       setVendorLng(null);
       setShopGpsLocked(false);
@@ -471,6 +495,12 @@ export const StoreManagerModal: React.FC = () => {
     const finalLng = vendorLng as number;
     const googleMapsUrl = `https://www.google.com/maps?q=${finalLat},${finalLng}`;
 
+    const parsedDeliveryPrices = {
+      onRoad: Math.max(0, Number(onRoadPrice) || 0),
+      house: Math.max(0, Number(housePrice) || 0),
+      callOut: Math.max(0, Number(callOutPrice) || 0),
+    };
+
     try {
       if (editingStore) {
         await updateStore(editingStore.id, {
@@ -483,6 +513,7 @@ export const StoreManagerModal: React.FC = () => {
           lat: finalLat,
           lng: finalLng,
           googleMapsUrl,
+          deliveryPrices: parsedDeliveryPrices,
         });
       } else {
         await addNewStore({
@@ -495,6 +526,7 @@ export const StoreManagerModal: React.FC = () => {
           lat: finalLat,
           lng: finalLng,
           googleMapsUrl,
+          deliveryPrices: parsedDeliveryPrices,
         });
       }
 
@@ -741,6 +773,61 @@ export const StoreManagerModal: React.FC = () => {
                 placeholder="e.g. Food, Drinks, Clothes"
                 className="w-full bg-[#1C1C1C] border border-white/15 rounded-xl px-3 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] text-xs"
               />
+            </div>
+          </div>
+
+          {/* 4B. 3 DELIVERY PRICES (On-Road, House, Call Out) */}
+          <div className="bg-[#141414] border border-white/10 rounded-xl p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-[11px] font-black text-[#FACC15] uppercase flex items-center gap-1.5">
+                <Truck className="w-3.5 h-3.5" />
+                <span>Delivery Prices (3 Customer Options)</span>
+              </label>
+              <span className="text-[9px] text-gray-400">ZAR (R)</span>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <div>
+                <label className="block text-[10px] text-gray-300 font-bold mb-1">
+                  On-Road (R)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={onRoadPrice}
+                  onChange={(e) => setOnRoadPrice(e.target.value)}
+                  placeholder={String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad)}
+                  className="w-full bg-[#1C1C1C] border border-white/15 rounded-xl px-2.5 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-gray-300 font-bold mb-1">
+                  To House (R)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={housePrice}
+                  onChange={(e) => setHousePrice(e.target.value)}
+                  placeholder={String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house)}
+                  className="w-full bg-[#1C1C1C] border border-white/15 rounded-xl px-2.5 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] text-xs font-bold"
+                />
+              </div>
+              <div>
+                <label className="block text-[10px] text-gray-300 font-bold mb-1">
+                  Call Out (R)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  value={callOutPrice}
+                  onChange={(e) => setCallOutPrice(e.target.value)}
+                  placeholder={String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut)}
+                  className="w-full bg-[#1C1C1C] border border-white/15 rounded-xl px-2.5 py-2 text-white placeholder-gray-500 focus:outline-none focus:border-[#FACC15] text-xs font-bold"
+                />
+              </div>
             </div>
           </div>
 

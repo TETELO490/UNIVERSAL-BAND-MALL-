@@ -1148,16 +1148,15 @@ async function startServer() {
       } = req.body || {};
 
       const safeRands = Number(amountInRands ?? amount);
-      // Production minimum was R5.00 (500 cents); temporarily lowered to R0.01 for testing.
-      if (!Number.isFinite(safeRands) || safeRands < 0.01 || safeRands > 100000) {
+      if (!Number.isFinite(safeRands) || safeRands < 5 || safeRands > 100000) {
         res.status(400).json({
           success: false,
           code: 'AMOUNT_BELOW_MINIMUM',
           error:
             !Number.isFinite(safeRands) || safeRands <= 0
               ? 'Invalid payment amount for Pay@ Gateway.'
-              : safeRands < 0.01
-              ? `Pay@ E-Pay minimum payment is R0.01 (1 cent). Current amount is R${safeRands.toFixed(2)}.`
+              : safeRands < 5
+              ? `Pay@ E-Pay minimum payment is R5.00. Current amount is R${safeRands.toFixed(2)}.`
               : 'Maximum Pay@ Gateway amount is R100,000.',
         });
         return;

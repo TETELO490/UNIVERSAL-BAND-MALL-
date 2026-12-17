@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
 import { MallOrder } from '../../types';
-import { MALL_FEES } from '../../utils/mallFees';
+import { MALL_FEES, getDeliveryOptionLabel } from '../../utils/mallFees';
 import Scanner from '../Scanner';
 import {
   X,
@@ -310,9 +310,12 @@ export const VendorOrderPickupModal: React.FC<VendorOrderPickupModalProps> = ({
                     <p>
                       <strong>Order:</strong> {scanResult.order.orderNumber} ({scanResult.order.customerName})
                     </p>
-                    {scanResult.order.collectionMethod === 'DELIVERY' && scanResult.order.deliveryDriverName && (
+                    {scanResult.order.collectionMethod === 'DELIVERY' && (
                       <p className="text-emerald-800 font-bold">
-                        🛵 Driver: {scanResult.order.deliveryDriverName} ({scanResult.order.deliveryDriverPlate || 'Courier'})
+                        🛵 {getDeliveryOptionLabel(scanResult.order.deliveryType, scanResult.order.deliveryTypeLabel)}
+                        {scanResult.order.deliveryDriverName
+                          ? ` • Driver: ${scanResult.order.deliveryDriverName} (${scanResult.order.deliveryDriverPlate || 'Courier'})`
+                          : ''}
                       </p>
                     )}
                     <p>

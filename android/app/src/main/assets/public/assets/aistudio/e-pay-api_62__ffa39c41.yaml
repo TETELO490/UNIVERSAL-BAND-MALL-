@@ -1,0 +1,2537 @@
+openapi: 3.1.0
+info:
+  title: E-Pay API
+  description: |-
+    **The information and data embodied herein are strictly confidential and supplied on the basis that this information
+    and data is confidential and will be held in confidence and not disclosed to any third party without the written
+    consent of Pay At Services (Proprietary) Limited. All intellectual property contained herein is proprietary to Pay
+    At Services (Proprietary) Limited, all rights reserved.**
+
+    # Overview
+    The E-Pay API provides a simplified e-commerce payment experience through secure, one-time-use payment links.
+    Merchants can request payment links that display configured payment options to customers. Automated callbacks are
+    triggered for all payment outcomes including successful, cancelled, and expired payments.
+
+    Payment link features include:
+    - Secure, non-guessable URLs
+    - Configurable expiry times
+    - Support for digital and retailer payment channels
+    - Real-time webhook callbacks for finalized payment links
+    - Polling for the state of an ongoing payment link
+    - Complete audit trail of customer interactions
+    - Configurable per-merchant rate limits
+
+    ## Payment Flow
+    The payment flow works as follows:
+    1. Merchant creates a payment link via the `createPaymentLink` endpoint
+    2. Merchant distributes the link to the customer via redirect, SMS, email, or some other means
+    3. Customer opens the link
+    4. Customer selects and completes payment using available payment methods
+    5. Merchant receives real-time callback notifications for payment link finalization
+
+    Additional aspects of the payment flow:
+    - Optionally, the merchant may poll for the state of an ongoing payment link via the `getPaymentState` endpoint
+    - If a payment method fails, the user may retry with a different payment method
+    - The user may cancel the payment link via the payment link webpage
+    - The merchant may cancel the payment link via `cancelPaymentLink` endpoint while the link is in OPEN state
+    - The payment link will expire once the expiry time is reached, preventing the user from initiating any new payments
+
+    ## Refund Flow
+    The refund flow works as follows:
+    1. Merchant creates a refund link via the `createRefundLink` endpoint for an existing successful payment
+    2. Merchant distributes the link to the customer via redirect, SMS, email, or opens it directly
+    3. The user opens the link and completes the refund using available refund methods
+    4. Merchant receives a callback notification for the refund link finalization
+
+    Additional aspects of the refund flow:
+    - Both full and partial refunds are supported; multiple partial refunds can be issued against the same payment
+    - Optionally, the merchant may poll for the state of a refund via the `getRefundState` endpoint
+    - If a refund method fails, the user may retry with a different refund method
+    - The user may cancel the refund link via the refund link webpage
+    - The merchant may cancel the refund link via the `cancelRefundLink` endpoint while the link is in OPEN state
+    - The refund link will expire once the expiry time is reached, preventing the user from initiating any new refunds
+    - It is up to the merchant to communicate to the customer when a refund completes if the merchant opened the refund link.
+
+    # Authentication
+    OAuth 2.0 is used to authenticate E-Pay clients using the client credentials token exchange flow.
+
+    The access token is retrieved using a POST request to the OAuth token URL. The URL query parameters should
+    include `grant_type=client_credentials` and `scope={scope}`. The authorization header should be
+    `Authorization: Basic {username} {password}`. The QA sandbox scope and client credentials can be obtained
+    from the `components.securitySchemes.oAuthQA` section of this spec.
+
+    The access token is typically valid for a period of 24 hours, but can be configured otherwise. A new access token
+    must be generated before the current token expires.
+
+    A new token must be generated if any API call is declined with an HTTP 401 (Unauthorized) response.
+
+    Include the access token in all API requests using the Authorization header: `Authorization: Bearer {access_token}`
+
+    ## Production Access Requirements
+    Access to the production environment (port 7440) requires IP whitelisting. Client IP addresses must be registered
+    with Pay@ before production API access is granted. Contact Pay@ support to whitelist your IP addresses for
+    production use.
+
+    ## Best Practices
+    Implement automatic token refresh 5-10 minutes before expiration, cache tokens in memory rather than requesting new
+    tokens for each API call, handle 401 responses by refreshing the token and retrying the request once, and never
+    embed tokens in URLs or log them in plain text.
+
+    ## Ignore Unknown Fields
+    Client implementations must ignore unknown fields in all messages/objects, as new fields may be introduced for
+    feature enhancements without incrementing the major version number. This ensures forward compatibility as the API
+    evolves. Do not throw errors or reject responses containing unexpected fields.
+
+    # Webhooks / Callbacks
+    Callback endpoints must be configured by Pay@. Contact Pay@ support to configure your endpoints' URLs and security.
+    A merchant may configure multiple callback endpoints if this is preferred.
+
+    ## Finalized States
+    Webhooks deliver notifications for all payment link finalization. Finalized states include:
+    - *Success* ⇒ A payment has been completed successfully
+    - *Expired* ⇒ No payment was made before the configured expiry time
+    - *Cancelled* ⇒ Either the user or merchant cancelled the payment link
+
+    ## Failed Result
+    A failed result occurs when a user attempts to make a payment, but is unable to (eg. their card has insufficient
+    funds). Failed results will not trigger a webhook. The user may make multiple failed attempts per payment link. Only
+    once the payment link has been finalized, will a webhook be delivered. To get information about failed results as
+    they are happening, you will need to poll the `getPaymentState` endpoint.
+
+    ## Webhook Body
+    Webhooks include the following information:
+    - The finalized state (Success, Expired, Cancelled).
+    - The payment method used (in the success case).
+    - Information about failed payment attempts.
+    - A full history of all user interactions.
+
+    The structure of the webhook's body is identical to that of the object returned when polling `getPaymentState`. They
+    both have the `PaymentState` schema. This object will include either the `active` or `finalized` field. Webhooks
+    will only ever include `finalized` (ie. `active` will always be null). The `active` field will only be populated if
+    `getPaymentState` is called for an active payment link.
+
+    ## Callback Delivery
+    E-Pay uses store-and-forward delivery with automatic retries. Callbacks are retried until an HTTP 2xx response is
+    received from the merchant. The callbacks are retried every 10 seconds for a total of 10 attempts.
+
+    ## Response Requirements
+    Merchants must respond with HTTP 2xx for all well-formed callback requests, regardless of business logic outcomes.
+    This ensures proper callback delivery and prevents unnecessary retries.
+
+    ## Idempotency
+    Callbacks may be delivered more than once due to retries. Implement idempotent handling using the `PaymentKey`.
+
+    ## Security
+    Callbacks support multiple authentication methods:
+    - OAuth 2.0 (bearer token authentication)
+    - HMAC (request signature verification)
+    - API Key (shared secret authentication)
+    - Basic Auth (username/password authentication)
+
+    # Rate Limiting
+    API rate limits are configured per merchant. When the rate limit is exceeded, the API returns HTTP 429 (Too Many
+    Requests) with a Retry-After header indicating when to retry. Implement exponential backoff for retries, cache
+    payment link events to reduce polling frequency, and contact Pay@ support to adjust rate limits for high-volume
+    merchants.
+
+    # Error Handling
+    All errors follow a consistent format with error code, message, and optional details.
+    Common HTTP status codes: 400 (invalid request),
+    401 (authentication required or token expired),
+    403 (insufficient permissions),
+    404 (payment link not found),
+    409 (conflict such as duplicate merchant reference),
+    422 (validation error),
+    429 (rate limit exceeded),
+    and 500 (internal server error - retry with exponential backoff).
+  version: 1.0.0
+servers:
+  - url: https://e-api.payat-labs.io
+    description: Production
+  - url: https://e-api.staging-payat-labs.io
+    description: Staging
+tags:
+  - name: Refund Links
+    description: Operations for creating and managing refund links
+  - name: Refunds
+    description: Operations for managing refunds
+  - name: Networks
+    description: Operations for querying available payment networks
+  - name: Payment Links
+    description: Operations for creating and managing payment links
+  - name: Payments
+    description: Operations for managing payments
+paths:
+  /epay-api/networks:
+    get:
+      tags:
+        - Networks
+      summary: Get available networks
+      description: |
+        Returns the list of payment networks configured for your merchant integration. Each network includes its
+        supported features and tender types, which can be used for dynamic filtering of payment methods in your user
+        flows. This endpoint should be called periodically, with a cached list of networks on your side. Alternatively,
+        you can make this call as part of the payment flow. It is worth noting that the second option will introduce an
+        additional call, which will reduce responsiveness for the user.
+      operationId: getAvailableNetworks
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified.
+            Allows clients to opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+      responses:
+        "200":
+          description: Available networks retrieved successfully
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/NetworkDetails"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          description: Internal server error
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/payment-links:
+    post:
+      tags:
+        - Payment Links
+      summary: Create payment link
+      description: |
+        Generates a unique payment link for the provided merchant reference.
+        The payment link remains valid for the specified duration (default 5 minutes, maximum 30 days).
+        Payment results are delivered asynchronously via the payment link callback.
+      operationId: createPaymentLink
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified.
+            Allows clients to opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Unique identifier for request idempotency (UUID v4 format strongly recommended).
+            Ensures safe retries of failed requests without creating duplicate payment links.
+            
+            The idempotency key must be unique per merchant for each calendar day of the payment link's expiry date.
+            For example, if creating multiple payment links expiring on 2025-01-15, each must have a different idempotency key.
+          required: true
+          schema:
+            type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreatePaymentLink"
+        required: true
+      responses:
+        "201":
+          description: Payment link created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentLink"
+        "400":
+          description: Invalid request - validation failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "422":
+          description: Idempotency key reused with different request parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          description: Internal server error - retry with same idempotency key
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      callbacks:
+        paymentNotificationCallback:
+          '{$url}':
+            post:
+              summary: Payment link callback
+              description: |
+                Receives payment result notifications after a payment attempt.
+
+                **Callback URL Configuration:**
+                The callback URL(s) is configured at your merchant account level via the Pay@ portal. Optionally, you
+                may configure multiple callback endpoints; the webhook will be delivered to each of them. Contact Pay@
+                support to configure or update your callback endpoint.
+
+                **HMAC Signature Verification with Replay Protection:**
+                All callbacks include X-Timestamp and X-Signature headers for authentication and replay attack
+                prevention. The callback secret is configured at your merchant account level, contact Pay@ support to
+                configure it for you.
+
+                The same secret is used for all callbacks to a merchant endpoint, ensuring consistent security without
+                exposing secrets in API requests.
+
+                **Callback Headers (always included):**
+                ```
+                X-Timestamp: 1700234445000   (Unix timestamp in milliseconds)
+                X-Signature: a1b2c3d4e5f6... (Hex-encoded HMAC-SHA256, or Base64 depending on configuration)
+                ```
+
+                **Signature Calculation:**
+                ```
+                signature_input = HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + request_body
+                signature = HMAC-SHA256(merchant_callback_secret, signature_input)
+                ```
+
+                Where:
+                - `HTTP_METHOD` is the HTTP method (e.g., "POST", "GET")
+                - `FULL_URI` is the complete URI including scheme, host, path, and query parameters
+                - `X-Timestamp` is the Unix timestamp in milliseconds as a string
+                - `request_body` is the raw request body bytes
+                - `&` is used as a delimiter between components
+
+                **Verification Steps:**
+
+                1. **Timestamp Validation**: Check X-Timestamp header is recent (within 5 minutes is recommended)
+                - Prevents replay attacks using old valid callbacks
+                - Compare current time with timestamp: `now - timestamp <= 300000 milliseconds`
+                - Reject callbacks that are too old
+
+                2. **Signature Verification**: Verify the X-Signature header
+                - Extract the HTTP method from the request
+                - Construct the full URI including scheme, host, path, and query string
+                - Read X-Timestamp header value (in milliseconds)
+                - Read the raw request body as bytes (before parsing JSON)
+                - Concatenate: `HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + request_body`
+                - Compute HMAC-SHA256(your_merchant_callback_secret, concatenated_string)
+                - Encode the result as hexadecimal (or Base64 depending on configuration)
+                - Use constant-time comparison to match against X-Signature header
+                - Reject if signatures don't match
+
+                3. **Idempotency Check**: Verify paymentKey hasn't been processed
+                - Use database unique constraint on paymentKey
+                - Prevents duplicate processing of the same payment result
+                - Return 200 even for duplicates (legitimate retries)
+
+                **Retry Behavior:**
+                - Pay@ will retry failed callbacks up to 10 times
+                - Retries occur every 10 seconds.
+                - Total retry window: 100 seconds (10 attempts × 10s)
+                - Retries stop when HTTP 200 is received
+                - Each retry has a fresh X-Timestamp and new X-Signature
+
+                **Critical Implementation Requirements:**
+                1. **Timestamp Validation**: Always check X-Timestamp to prevent replay attacks
+                2. **Signature Verification**: Always verify X-Signature header using your merchant callback secret
+                3. **Idempotency**: Handle duplicate notifications safely
+                4. **Fast Response**: Respond with HTTP 200 within 2 seconds to avoid timeouts
+                5. **Always Return 200**: Return HTTP 200 even for duplicates or already-processed payments
+
+                **What Triggers Retries:**
+                - HTTP 5xx responses (server errors)
+                - Network timeouts (>2 seconds)
+                - Connection failures
+
+                **What Stops Retries:**
+                - HTTP 200 response (success - callback accepted)
+                - HTTP 4xx responses (client errors - indicates configuration issue that retries won't fix)
+                - After 10 failed attempts (callback marked as permanently failed)
+
+                **Security Notes:**
+                - All callbacks include X-Timestamp and X-Signature headers
+                - Each retry attempt gets a new X-Timestamp and X-Signature
+                - Authentication failures (401/403) stop retries immediately - verify your callback secret configuration
+                - Store processed paymentKeys to detect duplicate deliveries
+                - Unix timestamps are used for simplicity and language compatibility
+                - Callback secrets are configured once at merchant account level
+                - Contact Pay@ support to rotate your callback secret
+              parameters:
+                - name: X-Timestamp
+                  in: header
+                  description: |
+                    Unix timestamp (milliseconds since epoch) when the callback was generated by Pay@.
+                    Used for replay attack prevention. Always included in all callbacks.
+                  required: true
+                  schema:
+                    type: string
+                  example: 1700234445
+                - name: X-Signature
+                  in: header
+                  description: |
+                    Hex-encoded HMAC-SHA256 signature for request verification (or Base64 depending on configuration).
+                    Computed as: HMAC-SHA256(merchant_callback_secret, HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + request_body).
+                    The merchant_callback_secret is configured at your merchant account level via the Pay@ portal.
+                    Always included in all callbacks. Use constant-time comparison when verifying.
+                  required: true
+                  schema:
+                    type: string
+                  example: a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2
+              requestBody:
+                description: Payment result with transaction details and status
+                content:
+                  application/json:
+                    schema:
+                      $ref: "#/components/schemas/PaymentState"
+                required: true
+              responses:
+                "200":
+                  description: Callback received and processed successfully
+                "401":
+                  description: Invalid authentication or signature verification failed
+              security:
+                - apiKeyWebhook: [ ]
+                - oAuthWebhook: [ ]
+                - basicAuthWebhook: [ ]
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/payment-links/{paymentKey}:
+    delete:
+      tags:
+        - Payment Links
+      summary: Cancel payment link
+      description: |
+        Cancels an active payment link, preventing any future payment attempts. A cancellation callback will be sent
+        to the configured callback URL(s) if the link is successfully cancelled.
+
+        **Cancellation Behavior:**
+        - Payment links in OPEN state can always be cancelled
+        - Payment links with in-progress transactions (PENDING state) cannot be cancelled
+        - Already finalized (SUCCESS), cancelled (CANCELLED_BY_MERCHANT, CANCELLED_BY_CUSTOMER), expired (EXPIRED)
+          payment links cannot be cancelled
+        - Cancelling a payment link will result in the CANCELLED_BY_MERCHANT state
+
+        **Handling In-Progress Transactions:**
+        - An attempt to cancel an in-progress (PENDING state) transaction will be rejected (409)
+        - In-progress transactions will either succeed (resulting in a SUCCESS state) or fail (resulting in an OPEN state)
+        - Only once the payment link is OPEN, may you cancel it
+
+        *Recommendation*: If the cancellation fails, poll for the payment state with `getPaymentState`
+        - If the polling returns a finalized state (SUCCESS, CANCELLED_BY_CUSTOMER, CANCELLED_BY_MERCHANT, EXPIRED), stop polling
+        - If the polling returns a PENDING state, continue to poll until either an OPEN state or finalized state is reached
+        - If the polling returns an OPEN state, cancel the payment link
+
+        **Use Cases:**
+        - Customer requests to cancel an order before payment
+        - Merchant needs to void a payment link due to inventory issues
+        - Security concerns require immediate link deactivation
+        - Order was fulfilled through an alternative payment method
+
+        **After Cancellation:**
+        - Payment link URL becomes invalid and displays cancellation message to customers
+        - A callback notification with the CANCELLED_BY_MERCHANT state is sent to the original callback URL
+        - The payment link becomes state changes to CANCELLED_BY_MERCHANT and cannot be changed
+
+        **Important:** This operation is idempotent. Calling cancel on an already cancelled link returns 200 with no side effects.
+      operationId: cancelPaymentLink
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified.
+            Allows clients to opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: paymentKey
+          in: path
+          description: Unique payment key to cancel
+          required: true
+          schema:
+            type: string
+          example: d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      responses:
+        "200":
+          description: Payment link cancelled successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentState"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Payment link not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Cannot cancel - payment transaction in progress or already
+            completed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          description: Internal server error - please try again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/payments/{paymentKey}:
+    get:
+      tags:
+        - Payments
+      summary: Get payment state
+      description: |
+        Retrieves the current state of a payment and all payment events. This endpoint provides real-time state
+        information as an alternative to waiting for webhook callbacks.
+
+        **Use Cases:**
+        - Polling for payment completion when webhooks are unavailable
+        - Verifying payment state before fulfilling orders
+        - Displaying real-time payment state to customers
+        - Debugging payment issues by examining events history
+
+        **Polling Recommendations:**
+        - Poll every 5-10 seconds for digital payments (expected to complete quickly)
+        - Poll every 30-60 seconds for retailer payments (can take hours to days)
+        - Stop polling once the state is finalized (Success, Cancelled, or Expired)
+        - Implement exponential backoff if polling for extended periods
+        - Respect rate limits (monitor X-RateLimit-Remaining header)
+
+        **Note:** Webhooks are the recommended approach for production systems as they provide immediate notifications
+        without the overhead and latency of polling.
+      operationId: getPaymentState
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified. Allows clients to
+            opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: paymentKey
+          in: path
+          description: Unique payment key returned from `createPaymentLink`
+          required: true
+          schema:
+            type: string
+          example: 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      responses:
+        "200":
+          description: Payment state retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PaymentState"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Payment key not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/refund-links:
+    post:
+      tags:
+        - Refund Links
+      summary: Create refund link
+      description: |
+        Generates a unique refund link for the provided payment key. The payment key must correspond to an existing
+        successful payment. Both full and partial refunds are supported.
+
+        **Partial Refund:**
+        Specify an amount (in cents) less than the original amount to refund a portion of the original payment.
+        Multiple partial refunds can be issued against the same payment, up to the original payment amount.
+
+        The refund links remain valid for the specified duration (default 5 minutes, maximum 7 days). Refund
+        results are delivered asynchronously via the refund link callback.
+      operationId: createRefundLink
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified.
+            Allows clients to opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: Idempotency-Key
+          in: header
+          description: |
+            Unique identifier for request idempotency (UUID v4 format strongly recommended).
+            Ensures safe retries of failed requests without creating duplicate refund links.
+            
+            The idempotency key must be unique per merchant for each calendar day of the refund link's expiry date.
+            For example, if creating multiple refund links expiring on 2025-01-15, each must have a different idempotency key.
+          required: true
+          schema:
+            type: string
+          example: 550e8400-e29b-41d4-a716-446655440000
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/CreateRefundLink"
+        required: true
+      responses:
+        "201":
+          description: Refund link created successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefundLink"
+        "400":
+          description: Invalid request - validation failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Original payment not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: "Original payment is not successfully paid, refund amount exceeds\
+            \ remaining refundable balance, or original payment already fully refunded"
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "422":
+          description: Idempotency key reused with different request parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          description: Internal server error - retry with same idempotency key
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      callbacks:
+        refundNotificationCallback:
+          '{$url}':
+            post:
+              summary: Refund link callback
+              description: |
+                Receives refund result notifications after a refund attempt.
+
+                **Callback URL Configuration:**
+                The callback URL(s) configured at your merchant account level for payments will also be used for refunds.
+                `refund` will be appended on to the configured callback URL(s). Contact Pay@ support to configure or update
+                your callback endpoint.
+
+                The callback should be handled in the same manner as defined by the payment callback.
+              parameters:
+                - name: X-Timestamp
+                  in: header
+                  description: |
+                    Unix timestamp (milliseconds since epoch) when the callback was generated by Pay@.
+                    Used for replay attack prevention. Always included in all callbacks.
+                  required: true
+                  schema:
+                    type: string
+                  example: 1700234445
+                - name: X-Signature
+                  in: header
+                  description: |
+                    Hex-encoded HMAC-SHA256 signature for request verification (or Base64 depending on configuration).
+                    Computed as: HMAC-SHA256(merchant_callback_secret, HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + request_body).
+                    The merchant_callback_secret is configured at your merchant account level via the Pay@ portal.
+                    Always included in all callbacks. Use constant-time comparison when verifying.
+                  required: true
+                  schema:
+                    type: string
+                  example: a1b2c3d4e5f6g7h8i9j0k1l2m3n4o5p6q7r8s9t0u1v2w3x4y5z6a7b8c9d0e1f2
+              requestBody:
+                description: Refund result with transaction details and status
+                content:
+                  application/json:
+                    schema:
+                      $ref: "#/components/schemas/RefundState"
+                required: true
+              responses:
+                "200":
+                  description: Callback received and processed successfully
+                "401":
+                  description: Invalid authentication or signature verification failed
+              security:
+                - apiKeyWebhook: [ ]
+                - oAuthWebhook: [ ]
+                - basicAuthWebhook: [ ]
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/refund-links/{refundKey}:
+    delete:
+      tags:
+        - Refund Links
+      summary: Cancel refund link
+      description: |
+        Cancels an active refund link, preventing any future refund attempts. A cancellation callback will be sent
+        to the configured callback URL(s) if the link is successfully cancelled.
+
+        **Cancellation Behavior:**
+        - Refund links in OPEN state can always be cancelled
+        - Refund links with in-progress transactions (PENDING state) cannot be cancelled
+        - Refund links in a final state such as success (SUCCESS), cancelled (CANCELLED_BY_MERCHANT,
+          CANCELLED_BY_CUSTOMER), and expired (EXPIRED) cannot be cancelled
+        - Cancelling a refund link with the API will result in the CANCELLED_BY_MERCHANT state
+        - Cancelling a refund link on the refund page will result in the CANCELLED_BY_CUSTOMER state
+
+        **Handling In-Progress Transactions:**
+        - An attempt to cancel an in-progress (PENDING state) refund will be rejected (409)
+        - An in-progress refund will either succeed (resulting in a SUCCESS state) or fail (resulting in an OPEN state)
+        - Only once the refund link is OPEN, may you cancel it
+
+        *Recommendation*: If the cancellation fails, poll for the refund state with `getRefundState`
+        - If the polling returns a finalized state (SUCCESS, CANCELLED_BY_CUSTOMER, CANCELLED_BY_MERCHANT, EXPIRED), stop polling
+        - If the polling returns a PENDING state, continue to poll until either an OPEN state or finalized state is reached
+        - If the polling returns an OPEN state, cancel the refund link
+
+        **Use Cases:**
+        - User requests to cancel refund after opening the refund link as they might not like the refund options
+        - Merchant decides to void a refund link due to available funds
+        - Security concerns require immediate link deactivation
+        - Original transaction was refunded with an alternative approach
+
+        **After Cancellation:**
+        - Refund link URL becomes invalid and displays cancellation message to the user when opened
+        - A callback notification with the CANCELLED_BY_MERCHANT state is sent to the original callback URL
+        - The refund link becomes state changes to CANCELLED_BY_MERCHANT and cannot be changed
+
+        **Important:** This operation is idempotent. Calling cancel on an already cancelled link returns 200 with no side effects.
+      operationId: cancelRefundLink
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified.
+            Allows clients to opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: refundKey
+          in: path
+          description: Unique refund key to cancel
+          required: true
+          schema:
+            type: string
+          example: d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      responses:
+        "200":
+          description: Refund link cancelled successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefundState"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Refund link not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "409":
+          description: Cannot cancel - refund in progress or already completed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "500":
+          description: Internal server error - please try again.
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+  /epay-api/refunds/{refundKey}:
+    get:
+      tags:
+        - Refunds
+      summary: Get refund state
+      description: |
+        Retrieves the current state of a refund and all refund events. This endpoint provides real-time state
+        information as an alternative to waiting for webhook callbacks.
+
+        **Use Cases:**
+        - Polling for refund completion when webhooks are unavailable
+        - Displaying real-time refund state to customers
+        - Debugging refund issues by examining events history
+
+        **Polling Recommendations:**
+        - Poll every 5-10 seconds for digital refunds (expected to complete quickly)
+        - Stop polling once the state is finalized (SUCCESS, CANCELLED_BY_MERCHANT, CANCELLED_BY_CUSTOMER, or EXPIRED)
+        - Implement exponential backoff if polling for extended periods
+        - Respect rate limits (monitor X-RateLimit-Remaining header)
+
+        **Note:** Webhooks are the recommended approach for production systems as they provide immediate notifications
+        without the overhead and latency of polling.
+      operationId: getRefundState
+      parameters:
+        - name: X-API-Version
+          in: header
+          description: |
+            API version for this request. Defaults to the latest stable version if not specified. Allows clients to
+            opt-in to specific API versions for compatibility.
+          required: true
+          schema:
+            type: string
+            default: 1.0.0
+            enum:
+              - 1.0.0
+          example: 1.0.0
+        - name: refundKey
+          in: path
+          description: Unique refund key returned from `createRefundLink`
+          required: true
+          schema:
+            type: string
+          example: 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      responses:
+        "200":
+          description: Refund state retrieved successfully
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/RefundState"
+        "401":
+          description: Authentication failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "404":
+          description: Refund key not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+        "429":
+          description: Rate limit exceeded - too many requests
+          headers:
+            Retry-After:
+              description: Number of seconds to wait before retrying
+              style: simple
+              schema:
+                type: integer
+                examples:
+                  - 60
+          content:
+            application/problem+json:
+              schema:
+                $ref: "#/components/schemas/ProblemDetail"
+      security:
+        - oAuthProd: [ ]
+        - oAuthQA: [ ]
+components:
+  schemas:
+    Active:
+      type: object
+      description: |
+        Active payment details. Present only when the payment is still in progress and has not been finalized.
+        Contains the current state and details of the most recent failed attempt if any.
+      properties:
+        activeState:
+          type: string
+          description: Current state of the active payment
+          enum:
+            - OPEN
+            - PENDING
+            - MANUAL_INVESTIGATION
+        lastFailedResult:
+          type: "null"
+          $ref: "#/components/schemas/FailedResult"
+          description: |
+            Failure details from the most recent failed attempt, if any have occurred.
+
+            A `FailedResult` contains the details of a failed payment attempt. It is possible for there to be multiple
+            failed payment attempts per payment link. The most recent `FailedResult` will be contained in the
+            `lastFailedResult` field.
+        networkName:
+          type:
+            - string
+            - "null"
+          description: |-
+            Payment network that processed the transaction.
+            This value is a constant, human-readable identifier for a network.
+            It may be safely depended on: the `name` for a given network will not change.
+            Call `getAvailableNetworks` to get the list of networks you are configured to use.
+          examples:
+            - 1VOUCHER
+            - ABSA
+            - ACKERMANS
+            - OTT_VOUCHER
+            - CAPITEC_PAY
+            - CAPITEC_VRP
+            - CARD
+            - CARD_FNB
+            - EFT_NEDBANK
+            - PAY_WITH_EFT
+            - SNAPSCAN
+            - ZAPPER
+      required:
+        - activeState
+    App:
+      type: object
+      description: Payment application or digital wallet
+      properties:
+        name:
+          type: string
+          description: Payment application or digital wallet used for the transaction
+          examples:
+            - SNAP_SCAN
+            - ZAPPER
+            - MOMO
+            - SHOPRITE_MONEY
+            - PNP_SMART_SHOPPER
+            - APPLE_PAY
+            - GOOGLE_PAY
+            - SAMSUNG_PAY
+            - GARMIN_PAY
+    Card:
+      type: object
+      description: Card payment tenderType details
+      properties:
+        cardBin:
+          type:
+            - string
+            - "null"
+          description: The first few digits of a PAN that can be used to identify
+            the type of card
+        cardHolderName:
+          type:
+            - string
+            - "null"
+          description: The name of the card holder
+        entryMode:
+          $ref: "#/components/schemas/CardEntryMode"
+          description: Method used to capture card details
+        expiryDate:
+          type:
+            - string
+            - "null"
+          format: date
+          description: |
+            The date at which the card will expire. The format is YYYY-MM-DD.
+        issuingBank:
+          $ref: "#/components/schemas/CardIssuingBank"
+          description: Issuing bank of the card
+        issuingCountry:
+          $ref: "#/components/schemas/CardIssuingCountry"
+          description: Issuing country of the card
+        lastFourDigits:
+          type:
+            - string
+            - "null"
+          description: The last 4 digits of a customer's PAN
+        scheme:
+          $ref: "#/components/schemas/CardScheme"
+          description: "Card network scheme (e.g., VISA, MASTERCARD)"
+        token:
+          type:
+            - string
+            - "null"
+          description: A surrogate value representing sensitive card data
+        type:
+          $ref: "#/components/schemas/CardType"
+          description: Card type classification (CREDIT or DEBIT)
+    CardEntryMode:
+      type: object
+      description: Method used to capture card details
+      properties:
+        name:
+          type: string
+          description: Method used to capture card details during the transaction
+          examples:
+            - MANUAL
+            - TOKENIZED_NON_3DS
+            - TOKENIZED_3DS
+    CardIssuingBank:
+      type: object
+      description: Banking institution
+      properties:
+        name:
+          type: string
+          description: Banking institution that issued the card
+          examples:
+            - FNB
+            - ABSA
+            - CAPITEC
+            - STANDARD_BANK
+            - NEDBANK
+            - TYMEBANK
+            - INVESTEC
+            - AFRICAN_BANK
+            - DISCOVERY_BANK
+            - BANK_ZERO
+            - BIDVEST
+            - UNKNOWN
+    CardIssuingCountry:
+      type: object
+      description: Issuing country
+      properties:
+        code:
+          type: string
+          description: ISO 3166-1 alpha-2 country code where the card was issued
+          examples:
+            - ZA
+            - UNKNOWN
+    CardScheme:
+      type: object
+      description: Card network scheme
+      properties:
+        name:
+          type: string
+          description: Card network scheme that processed the transaction
+          examples:
+            - VISA
+            - MASTERCARD
+            - AMEX
+            - DISCOVER
+            - DINERS
+            - UNIONPAY
+            - RCS
+            - UNKNOWN
+    CardType:
+      type: object
+      description: Card type classification
+      properties:
+        name:
+          type: string
+          description: Card type classification indicating credit or debit
+          examples:
+            - CREDIT
+            - DEBIT
+            - UNKNOWN
+    Cash:
+      type: object
+      description: Cash payment at a retail location
+      properties:
+        storeChain:
+          type: string
+          description: Name of the retail store chain
+        storeId:
+          type: string
+          description: Unique identifier of the store location
+          example: "3339750945061575230"
+        tillId:
+          type:
+            - string
+            - "null"
+          description: Identifier of the till/register used
+          example: "4280874840975677468"
+    CreatePaymentLink:
+      type: object
+      description: Create a new payment link
+      properties:
+        amount:
+          type: integer
+          format: int32
+          description: |
+            Payment amount in cents (e.g., 10000 = R100.00, 50 = R0.50).
+
+            **Note:** The actual minimum and maximum amounts are configured per merchant and may differ from the
+            specification limits shown here (500 cents minimum, 99999999 cents maximum).
+            Contact support if you need to adjust your merchant-specific amount limits.
+          examples:
+            - 10000
+          maximum: 99999999
+          minimum: 500
+        customer:
+          $ref: "#/components/schemas/Customer"
+          description: Information about the customer making payment
+        description:
+          type: string
+          description: Human-readable description of the payment shown to the customer
+          examples:
+            - "Payment for Order #12345 - Widget Purchase"
+          maxLength: 255
+          minLength: 1
+        enabledNetworks:
+          type:
+            - array
+            - "null"
+          description: |
+            Optional list of network names to enable for this payment link. This is a filter; only the specified networks
+            will be available as payment methods. If omitted or null, all networks configured for your merchant will be
+            enabled. Use `getAvailableNetworks` to retrieve the full list of networks available to you, along with each
+            network's supported features and tender types.
+          items:
+            type: string
+          maxItems: 100
+          minItems: 1
+        expiresIn:
+          type:
+            - integer
+            - "null"
+          format: int32
+          default: 300
+          description: |
+            Time until the payment link expires, in seconds.
+            If not specified, defaults to 300 seconds (5 minutes).
+
+            **Important:** Payment links with expiry times under 86400 seconds (24 hours) will automatically exclude retailer payment methods,
+            as retailer payments require manual processing at physical locations and can take hours to days to complete.
+            To include retailer payment methods, set expiresIn to at least 86400 seconds (24 hours).
+
+            Common values:
+            - 300 (5 minutes) - digital payment methods only
+            - 900 (15 minutes) - digital payment methods only
+            - 1800 (30 minutes) - digital payment methods only
+            - 3600 (1 hour) - digital payment methods only
+            - 86400 (24 hours) - includes retailer payment methods
+            - 172800 (48 hours) - includes retailer payment methods
+            - 604800 (7 days) - includes retailer payment methods
+            - 2592000 (30 days) - includes retailer payment methods
+          examples:
+            - 1800
+          maximum: 2592000
+          minimum: 60
+        failedReturnUrl:
+          type: string
+          description: |
+            HTTPS URL where the customer will be redirected after a failed or canceled payment.
+            Must use HTTPS protocol for security.
+          examples:
+            - https://merchant.com/orders/12345/failed
+          pattern: ^https://.+$
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+            description: |
+              Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+              returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+              Constraints:
+              - Maximum 10 entries
+              - Total size: max 500 characters (all keys + values combined)
+              - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+            examples:
+              - |
+                {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+          description: |
+            Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+            returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+            Constraints:
+            - Maximum 10 entries
+            - Total size: max 500 characters (all keys + values combined)
+            - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+          examples:
+            - |
+              {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+        successReturnUrl:
+          type: string
+          description: HTTPS URL where the customer will be redirected after successfully
+            completing payment. Must use HTTPS protocol for security.
+          examples:
+            - https://merchant.com/orders/12345/success
+          pattern: ^https://.+$
+      required:
+        - amount
+        - customer
+        - description
+        - merchantReference
+    CreateRefundLink:
+      type: object
+      description: Create a new refund link
+      properties:
+        amount:
+          type: integer
+          format: int32
+          description: |
+            Refund amount in cents (e.g. 10000 = R100.00, 50 = R0.50).
+
+            For partial refunds, specify an amount less than the original payment amount.
+
+            **Note:** The actual minimum and maximum amounts are configured per merchant and may differ from the
+            specification limits shown here (500 cents minimum, 99999999 cents maximum).
+            Contact support if you need to adjust your merchant-specific amount limits.
+          examples:
+            - 10000
+          maximum: 99999999
+          minimum: 500
+        customer:
+          $ref: "#/components/schemas/Customer"
+          description: Information about the customer requesting a refund. The customer
+            ID must match the customer ID used in the original payment.
+        description:
+          type: string
+          description: Human-readable description of the refund shown to the user
+          examples:
+            - "Refund for Order #12345"
+          maxLength: 255
+          minLength: 1
+        enabledNetworks:
+          type:
+            - array
+            - "null"
+          description: |
+            Optional list of network names to enable for this refund link. This is a filter; only the specified networks
+            will be available as refund methods. If omitted or null, all networks configured for your merchant will be
+            enabled. Use `getAvailableNetworks` to retrieve the full list of networks available to you, along with each
+            network's supported features and tender types.
+          items:
+            type: string
+          maxItems: 100
+          minItems: 1
+        expiresIn:
+          type:
+            - integer
+            - "null"
+          format: int32
+          default: 300
+          description: |
+            Time until the refund link expires, in seconds.
+            If not specified, defaults to 300 seconds (5 minutes).
+          examples:
+            - 1800
+          maximum: 604800
+          minimum: 60
+        failedReturnUrl:
+          type: string
+          description: |
+            HTTPS URL where the user will be redirected after a failed or canceled refund.
+            Must use HTTPS protocol for security.
+          examples:
+            - https://merchant.com/orders/12345/failed
+          pattern: ^https://.+$
+        floatBankReference:
+          type:
+            - string
+            - "null"
+          description: The bank reference of the float account to pull funds from
+            when creating this refund link. Leave null to use your merchant configuration.
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+            description: |
+              Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+              returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+              Constraints:
+              - Maximum 10 entries
+              - Total size: max 500 characters (all keys + values combined)
+              - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+            examples:
+              - |
+                {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+          description: |
+            Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+            returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+            Constraints:
+            - Maximum 10 entries
+            - Total size: max 500 characters (all keys + values combined)
+            - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+          examples:
+            - |
+              {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+        paymentKey:
+          type: string
+          description: Payment key of the original successful payment.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+        pendingReturnUrl:
+          type: string
+          description: |
+            HTTPS URL where the user is redirected when the refund cannot be confirmed within the session
+            (e.g. the bank has not yet approved the refund).
+
+            This is intended for merchant-initiated refund flows. When a pending redirect occurs the merchant
+            is responsible for communicating the final refund outcome to the customer via their own channels.
+
+            Must use HTTPS protocol for security.
+          examples:
+            - https://merchant.com/orders/12345/pending
+          pattern: ^https://.+$
+        successReturnUrl:
+          type: string
+          description: HTTPS URL where the user will be redirected after successfully
+            completing a refund. Must use HTTPS protocol for security.
+          examples:
+            - https://merchant.com/orders/12345/success
+          pattern: ^https://.+$
+      required:
+        - amount
+        - customer
+        - description
+        - merchantReference
+        - paymentKey
+    Customer:
+      type: object
+      description: |
+        Customer information for fraud detection, card tokenization, and payment preferences.
+
+        The customerId is required to enable fraud protection and card tokenization.
+        Name, email, and phone are optional but enhance the customer experience when provided.
+      properties:
+        customerId:
+          type: string
+          description: |
+            Unique identifier for this customer in your system (customer ID, account number, user ID, etc.).
+
+            **Important:** This ID must be unique per customer and cannot be reused for different customers.
+            Using the same ID for multiple customers will corrupt fraud detection data and card tokenization.
+
+            Used for:
+            - Fraud detection and risk assessment across payment attempts
+            - Linking card tokens to customer accounts for recurring payments
+            - Saving payment method preferences
+            - Transaction history analysis and pattern recognition
+
+            This field is required to enable card tokenization and fraud protection.
+          examples:
+            - CUST-789456
+          maxLength: 100
+          minLength: 1
+        email:
+          type:
+            - string
+            - "null"
+          format: email
+          description: "Customer's email address. If provided, used for payment receipts\
+            \ and notifications."
+          examples:
+            - john.doe@example.com
+          maxLength: 255
+          minLength: 0
+        name:
+          type:
+            - string
+            - "null"
+          description: |
+            Customer's full name. If provided, pre-fills the name field on the payment page.
+          examples:
+            - John Doe
+          maxLength: 50
+          minLength: 0
+        phone:
+          type:
+            - string
+            - "null"
+          description: |
+            Customer's phone number in E.164 format (e.g., +27821234567). If provided, enables SMS notifications.
+          examples:
+            - "+27821234567"
+          pattern: "^\\+[1-9]\\d{1,14}$"
+      required:
+        - customerId
+    EftBank:
+      type: object
+      description: Banking institution
+      properties:
+        name:
+          type: string
+          description: Banking institution from which the EFT was sent
+          examples:
+            - FNB
+            - ABSA
+            - CAPITEC
+            - STANDARD_BANK
+            - NEDBANK
+            - TYMEBANK
+            - INVESTEC
+            - AFRICAN_BANK
+            - DISCOVERY_BANK
+            - BANK_ZERO
+            - BIDVEST
+            - UNKNOWN
+    EftCredit:
+      type: object
+      description: EFT credit payment details
+      properties:
+        bank:
+          $ref: "#/components/schemas/EftBank"
+          description: Bank from which the EFT was sent
+        maskedAccountNumber:
+          type:
+            - string
+            - "null"
+          description: Masked account number for display purposes
+          example: '****1234'
+        storeOfValue:
+          type: "null"
+          $ref: "#/components/schemas/StoreOfValue"
+          description: Store of value used for the EFT credit
+    EftDebit:
+      type: object
+      description: EFT debit payment details
+      properties:
+        bank:
+          $ref: "#/components/schemas/EftBank"
+          description: Bank from which the EFT was sent
+        maskedAccountNumber:
+          type:
+            - string
+            - "null"
+          description: Masked account number for display purposes
+          example: '****1234'
+        type:
+          type: "null"
+          $ref: "#/components/schemas/EftDebitType"
+          description: Type of EFT debit transaction
+    EftDebitType:
+      type: object
+      description: EFT debit transaction type
+      properties:
+        name:
+          type: string
+          description: Type of EFT debit transaction (DebiCheck or standard debit
+            order)
+          examples:
+            - DEBIT_ORDER
+            - DEBI_CHECK
+    FailedResult:
+      type: object
+      description: Details of a failed payment attempt including error information
+        from the payment network
+      properties:
+        errorCode:
+          type: string
+          description: E-Pay error code identifying the type of failure
+          examples:
+            - INSUFFICIENT_FUNDS
+        networkErrorCode:
+          type:
+            - string
+            - "null"
+          description: Error code returned by the payment network
+          examples:
+            - "05"
+        networkErrorMessage:
+          type:
+            - string
+            - "null"
+          description: Error message returned by the payment network
+          examples:
+            - Card declined by issuer
+        paymentMethod:
+          $ref: "#/components/schemas/PaymentMethod"
+          description: Payment method that was used in the failed attempt
+      required:
+        - errorCode
+        - paymentMethod
+    Finalized:
+      type: object
+      description: |
+        Payment finalization details. Present only when the payment has reached a terminal state.
+        Contains the final outcome and associated details such as success results or failure information.
+      properties:
+        completedAt:
+          type: string
+          format: date-time
+          description: Timestamp when the payment was finalized in ISO 8601 format
+          examples:
+            - 2025-11-15T14:30:00Z
+        lastFailedResult:
+          type: "null"
+          $ref: "#/components/schemas/FailedResult"
+          description: |
+            Failure details from the last failed attempt before finalization, if any occurred. This will not be present
+            for the SUCCESS state.
+
+            A `FailedResult` contains the details of a failed payment attempt. It is possible for there to be multiple
+            failed payment attempts per payment link. The most recent `FailedResult` will be contained in the
+            `lastFailedResult` when the payment link finalizes in an unsuccessful state (EXPIRED, CANCELLED_BY_MERCHANT,
+            CANCELLED_BY_CUSTOMER). It is possible for this field to be empty for an unsuccessful state if the
+            unsuccessful state was reached without a payment attempt.
+        state:
+          type: string
+          description: Terminal state of the payment
+          enum:
+            - SUCCESS
+            - EXPIRED
+            - CANCELLED_BY_MERCHANT
+            - CANCELLED_BY_CUSTOMER
+        successResult:
+          type: "null"
+          $ref: "#/components/schemas/SuccessResult"
+          description: "Success details, present only when state is SUCCESS"
+      required:
+        - completedAt
+        - state
+    Network:
+      type: object
+      description: Payment network that processed the transaction
+      properties:
+        name:
+          type: string
+          description: |-
+            Payment network that processed the transaction.
+            This value is a constant, human-readable identifier for a network.
+            It may be safely depended on: the `name` for a given network will not change.
+            Call `getAvailableNetworks` to get the list of networks you are configured to use.
+          examples:
+            - 1VOUCHER
+            - ABSA
+            - ACKERMANS
+            - OTT_VOUCHER
+            - CAPITEC_PAY
+            - CAPITEC_VRP
+            - CARD
+            - CARD_FNB
+            - EFT_NEDBANK
+            - PAY_WITH_EFT
+            - SNAPSCAN
+            - ZAPPER
+    NetworkDetails:
+      type: object
+      description: |
+        A payment network configured for use with your merchant integration. A network is a company that provides services
+        for initiating payments (and possibly refunds). Each network is associated with a payment method. The details
+        contained here may be used for dynamic filtering of preferred payment methods based on some criteria. For example,
+        you may wish for the user to view only the payment methods that supported refunds in a specific user-flow. In
+        another flow, you may wish to only show `voucher` payment methods.
+      properties:
+        features:
+          $ref: "#/components/schemas/NetworkFeatures"
+        name:
+          type: string
+          description: |-
+            Payment network that processed the transaction.
+            This value is a constant, human-readable identifier for a network.
+            It may be safely depended on: the `name` for a given network will not change.
+            Call `getAvailableNetworks` to get the list of networks you are configured to use.
+          examples:
+            - 1VOUCHER
+            - ABSA
+            - ACKERMANS
+            - OTT_VOUCHER
+            - CAPITEC_PAY
+            - CAPITEC_VRP
+            - CARD
+            - CARD_FNB
+            - EFT_NEDBANK
+            - PAY_WITH_EFT
+            - SNAPSCAN
+            - ZAPPER
+        tenderTypes:
+          $ref: "#/components/schemas/NetworkTenderTypes"
+      required:
+        - features
+        - name
+        - tenderTypes
+    NetworkFeatures:
+      type: object
+      description: |
+        The set of features that a payment network may result in. This object is intended to be forwards-compatible: we may
+        add new features in the future. Supported features are not mutually exclusive; a network may support multiple
+        features. This object may be used to dynamically filter payment methods (networks) in a particular user flow. e.g.
+        You may wish to only offer the user payment methods that support tokenization.
+      properties:
+        inApp:
+          type: boolean
+          description: |
+            This network supports in-app payments. A customer may make their payments via an app on their mobile device.
+        inBrowser:
+          type: boolean
+          description: |
+            This network supports web payments. A customer may make their online (in the browser), directly within the e-pay
+            flow.
+        inStore:
+          type: boolean
+          description: |
+            This network supports in-store payments. A customer may make their payment in-person at a retailer.
+        refunds:
+          type: boolean
+          description: This network supports refunds.
+        tokenization:
+          type: boolean
+          description: |
+            This network supports tokenization. They may be used in tokenized flows such as recurring payments.
+      required:
+        - inApp
+        - inBrowser
+        - inStore
+        - refunds
+        - tokenization
+    NetworkTenderTypes:
+      type: object
+      description: |
+        The set of tender types that a payment (or refund) from a network may result in. This object is intended to be
+        forward-compatible: we may add new tender types in the future. Supported tender types are not mutually exclusive; a
+        network may support multiple tender types, although this is uncommon for digital networks. The set of tender types
+        mirrors those contained within the `PaymentMethod` and `RefundMethod` in the webhook. This object may be used to
+        dynamically filter payment methods (networks) in a particular user flow. e.g. You may wish to only offer the user
+        card payment methods.
+      properties:
+        card:
+          type: boolean
+        cash:
+          type: boolean
+        eftCredit:
+          type: boolean
+        eftDebit:
+          type: boolean
+        voucher:
+          type: boolean
+      required:
+        - card
+        - cash
+        - eftCredit
+        - eftDebit
+        - voucher
+    PaymentEvent:
+      type: object
+      description: Record of a single interaction with the payment link
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Unique identifier for this event
+          examples:
+            - a1b2c3d4-e5f6-4789-a012-b34567890123
+        failedResult:
+          type: "null"
+          $ref: "#/components/schemas/FailedResult"
+          description: Failure details for the event. This will only be present for
+            FAILED events.
+        networkName:
+          type:
+            - string
+            - "null"
+          description: |-
+            Payment network that processed the transaction.
+            This value is a constant, human-readable identifier for a network.
+            It may be safely depended on: the `name` for a given network will not change.
+            Call `getAvailableNetworks` to get the list of networks you are configured to use.
+          examples:
+            - 1VOUCHER
+            - ABSA
+            - ACKERMANS
+            - OTT_VOUCHER
+            - CAPITEC_PAY
+            - CAPITEC_VRP
+            - CARD
+            - CARD_FNB
+            - EFT_NEDBANK
+            - PAY_WITH_EFT
+            - SNAPSCAN
+            - ZAPPER
+        paymentMethod:
+          type: "null"
+          $ref: "#/components/schemas/PaymentMethod"
+          description: "Payment method used in this event. This will only be populated\
+            \ for COMPLETED events. For FAILED events, see the `failedResult` field."
+        timestamp:
+          type: string
+          format: date-time
+          description: When this event occurred (ISO 8601)
+          examples:
+            - 2025-11-15T14:05:00Z
+        type:
+          type: string
+          description: |
+            Type of event/interaction.
+            - CREATED: Merchant created the payment link
+            - OPENED: Customer opened the payment link
+            - AUTHORIZATION: Payment authorization in progress
+            - COMPLETED: Payment successfully completed
+            - FAILED: Payment attempt failed
+            - CANCELLED_BY_CUSTOMER: Customer cancelled the payment link
+            - CANCELLED_BY_MERCHANT: Merchant cancelled the payment link
+            - EXPIRED: Payment link expired without a successful payment
+          enum:
+            - CREATED
+            - OPENED
+            - AUTHORIZATION
+            - COMPLETED
+            - FAILED
+            - CANCELLED_BY_CUSTOMER
+            - CANCELLED_BY_MERCHANT
+            - EXPIRED
+          examples:
+            - OPENED
+      required:
+        - eventId
+        - timestamp
+        - type
+    PaymentLink:
+      type: object
+      description: Payment link creation response containing the payment URL
+      properties:
+        accountNumber:
+          type: string
+          description: |
+            Each payment link is given its own unique "account number". The account number is not tied to a user's accounts.
+            Rather, it allows the payment link to be represented independently in systems that require accounts to be
+            present. This account number can be used at retail networks that require the user to present an account number
+            to the teller. This account number is unique across all of Pay@'s systems.
+          examples:
+            - "11234123456789"
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            Absolute expiry timestamp in ISO 8601 UTC format indicating when the payment link will expire.
+            After this time, the payment link becomes invalid and customers cannot make payments.
+            Expired payment links will trigger a callback notification with status EXPIRED.
+
+            Calculate from: createdAt + expiresIn seconds from the original request.
+          examples:
+            - 2025-11-15T14:30:00Z
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        paymentKey:
+          type: string
+          description: |
+            Unique payment identifier.
+            Use this identifier to check payment status via GET /epay-api/payments/{paymentKey} or to cancel the payment link.
+            This key is different from the merchant reference and is generated by the E-Pay system.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+        paymentUrl:
+          type: string
+          description: |
+            Complete payment page URL where customers complete their payment.
+            Share this URL with customers via SMS, email, or redirect them directly to this URL.
+            The URL remains valid until the expiry time specified in expiresAt.
+            The URL format is: https://e.payat.io/{merchantId}/{expiryDate}/{sessionId}
+
+            Security: The URL is non-guessable and uses a cryptographically secure UUID.
+          examples:
+            - https://e.payat.io/110000/20250519/d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      required:
+        - accountNumber
+        - expiresAt
+        - merchantReference
+        - paymentKey
+        - paymentUrl
+    PaymentMethod:
+      type: object
+      description: Payment method details including network and tenderType information
+      properties:
+        network:
+          $ref: "#/components/schemas/Network"
+          description: Payment network used for the transaction
+        tender:
+          type: array
+          description: |
+            Payment tender details.
+
+            In a typical e-commerce scenario, this list will contain a single tender. It is, however, possible
+            for there to be multiple tenders for a single payment. For example: a customer might pay at a
+            retailer, paying half of the amount in cash and the remaining half with card.
+          items:
+            $ref: "#/components/schemas/Tender"
+      required:
+        - network
+        - tender
+    PaymentState:
+      type: object
+      description: |
+        Current state of the payment.
+
+        **Important:** Exactly one of `finalized` or `active` will always be present, never both, never neither. Webhooks
+        will only ever return `PaymentState` with `finalized`, never active. Polling can return either `finalized` or
+        `active`.
+
+        If 'finalized' is present:
+        - Payment has reached a terminal state (SUCCESS, EXPIRED, CANCELLED_BY_CUSTOMER, or CANCELLED_BY_MERCHANT)
+        - A webhook will be sent for this payment link
+
+        If 'active' is present:
+        - Payment is still in progress (OPEN, PENDING, or MANUAL_INVESTIGATION)
+        - The payment has not been finalized yet
+      properties:
+        active:
+          type: "null"
+          $ref: "#/components/schemas/Active"
+          description: |
+            Active payment details when the payment link is not yet finalized. Exactly one of `finalized` or `active`
+            will be present - if this field is present, `finalized` will be null. This will never be present when
+            delivered via webhook. This might be present when polling the `getPaymentState` API.
+        createdAt:
+          type: string
+          format: date-time
+          description: |
+            Timestamp when the payment was created in ISO 8601 format.
+          examples:
+            - 2025-11-15T14:00:00Z
+        events:
+          type: array
+          description: |
+            Chronological list of all customer interactions with this payment link.
+            Each attempt records a specific action such as opening the link, selecting a payment method, or completing payment.
+
+            Use this detailed history to:
+            - Debug payment issues
+            - Understand customer payment journey
+            - Identify drop-off points in the payment flow
+            - Track multiple payment attempts by the same customer
+          items:
+            $ref: "#/components/schemas/PaymentEvent"
+        finalized:
+          type: "null"
+          $ref: "#/components/schemas/Finalized"
+          description: |
+            Finalization details when the payment has reached a terminal state (completed, expired, or cancelled). Exactly
+            one of `finalized` or `active` will be present - if this field is present, `active` will be null. This will
+            always be present when delivered via webhook.
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+            description: |
+              Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+              returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+              Constraints:
+              - Maximum 10 entries
+              - Total size: max 500 characters (all keys + values combined)
+              - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+            examples:
+              - |
+                {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+          description: |
+            Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+            returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+            Constraints:
+            - Maximum 10 entries
+            - Total size: max 500 characters (all keys + values combined)
+            - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+          examples:
+            - |
+              {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+        paymentKey:
+          type: string
+          description: |
+            Unique payment identifier.
+            Use this identifier to check payment status via GET /epay-api/payments/{paymentKey} or to cancel the payment link.
+            This key is different from the merchant reference and is generated by the E-Pay system.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      required:
+        - createdAt
+        - events
+        - merchantReference
+        - paymentKey
+    ProblemDetail:
+      type: object
+      properties:
+        detail:
+          type: string
+        instance:
+          type: string
+          format: uri
+        properties:
+          type: object
+          additionalProperties: { }
+        status:
+          type: integer
+          format: int32
+        title:
+          type: string
+        type:
+          type: string
+          format: uri
+    RefundActive:
+      type: object
+      description: |
+        Active refund details. Present only when the refund is still in progress and has not been finalized.
+        Contains the current state and details of the most recent failed attempt if any.
+      properties:
+        activeState:
+          type: string
+          description: Current state of the active refund
+          enum:
+            - OPEN
+            - PENDING
+            - MANUAL_INVESTIGATION
+        lastFailedResult:
+          type: "null"
+          $ref: "#/components/schemas/RefundFailedResult"
+          description: |
+            Failure details from the most recent failed attempt, if any have occurred.
+
+            A `FailedResult` contains the details of a failed refund attempt. It is possible for there to be multiple
+            failed refund attempts per refund link. The most recent `FailedResult` will be contained in the
+            `lastFailedResult` field.
+      required:
+        - activeState
+    RefundCard:
+      type: object
+      description: Card refund tender type details
+      properties:
+        cardBin:
+          type:
+            - string
+            - "null"
+          description: The first few digits of a PAN that can be used to identify
+            the type of card
+        cardHolderName:
+          type:
+            - string
+            - "null"
+          description: The name of the card holder
+        expiryDate:
+          type:
+            - string
+            - "null"
+          format: date
+          description: |
+            The date at which the card will expire. The format is YYYY-MM-DD.
+        issuingBank:
+          $ref: "#/components/schemas/CardIssuingBank"
+          description: Issuing bank of the card
+        issuingCountry:
+          $ref: "#/components/schemas/CardIssuingCountry"
+          description: Issuing country of the card
+        lastFourDigits:
+          type:
+            - string
+            - "null"
+          description: The last 4 digits of a customer's PAN
+        scheme:
+          $ref: "#/components/schemas/CardScheme"
+          description: "Card network scheme (e.g., VISA, MASTERCARD)"
+        token:
+          type:
+            - string
+            - "null"
+          description: A surrogate value representing sensitive card data
+        type:
+          $ref: "#/components/schemas/CardType"
+          description: Card type classification (CREDIT or DEBIT)
+    RefundEvent:
+      type: object
+      description: Record of a single interaction with the refund link
+      properties:
+        eventId:
+          type: string
+          format: uuid
+          description: Unique identifier for this event
+          examples:
+            - a1b2c3d4-e5f6-4789-a012-b34567890123
+        failedResult:
+          type: "null"
+          $ref: "#/components/schemas/RefundFailedResult"
+          description: Failure details for the event. This will only be present for
+            FAILED events.
+        refundMethod:
+          type: "null"
+          $ref: "#/components/schemas/RefundMethod"
+          description: "Refund method used in this event. This will only be populated\
+            \ for AUTHORIZATION, and COMPLETED events. For FAILED events, see the\
+            \ `failedResult` field."
+        timestamp:
+          type: string
+          format: date-time
+          description: When this event occurred (ISO 8601)
+          examples:
+            - 2025-11-15T14:05:00Z
+        type:
+          type: string
+          description: |
+            Type of event/interaction.
+            - CREATED: Merchant created the refund link
+            - OPENED: User opened the refund link
+            - AUTHORIZATION: Refund authorization in progress
+            - COMPLETED: Refund successfully completed
+            - FAILED: Refund attempt failed
+            - CANCELLED_BY_CUSTOMER: Customer cancelled the refund link
+            - CANCELLED_BY_MERCHANT: Merchant cancelled the refund link
+            - EXPIRED: Refund link expired without a successful refund
+          enum:
+            - CREATED
+            - OPENED
+            - AUTHORIZATION
+            - COMPLETED
+            - FAILED
+            - CANCELLED_BY_CUSTOMER
+            - CANCELLED_BY_MERCHANT
+            - EXPIRED
+          examples:
+            - OPENED
+      required:
+        - eventId
+        - timestamp
+        - type
+    RefundFailedResult:
+      type: object
+      description: Details of a failed refund attempt including error information
+        from the refund network
+      properties:
+        errorCode:
+          type: string
+          description: E-Pay error code identifying the type of failure
+          examples:
+            - SYSTEM_MALFUNCTION
+        networkErrorCode:
+          type:
+            - string
+            - "null"
+          description: Error code returned by the refund network
+          examples:
+            - "05"
+        networkErrorMessage:
+          type:
+            - string
+            - "null"
+          description: Error message returned by the refund network
+          examples:
+            - Debit card cannot be refunded
+        refundMethod:
+          $ref: "#/components/schemas/RefundMethod"
+          description: Refund method that was used in the failed attempt
+      required:
+        - errorCode
+        - refundMethod
+    RefundFinalized:
+      type: object
+      description: |
+        Refund finalization details. Present only when the refund has reached a terminal state.
+        Contains the final outcome and associated details such as success results or failure information.
+      properties:
+        completedAt:
+          type: string
+          format: date-time
+          description: Timestamp when the refund was finalized in ISO 8601 format
+          examples:
+            - 2025-11-15T14:30:00Z
+        lastFailedResult:
+          type: "null"
+          $ref: "#/components/schemas/RefundFailedResult"
+          description: |
+            Failure details from the last failed attempt before finalization, if any occurred. This will not be present
+            for the SUCCESS state.
+
+            A `FailedResult` contains the details of a failed refund attempt. It is possible for there to be multiple
+            failed refund attempts per refund link. The most recent `FailedResult` will be contained in the
+            `lastFailedResult` when the refund link finalizes in an unsuccessful state (EXPIRED, CANCELLED_BY_MERCHANT,
+            CANCELLED_BY_CUSTOMER). It is possible for this field to be empty for an unsuccessful state if the
+            unsuccessful state was reached without a refund attempt.
+        state:
+          type: string
+          description: Terminal state of the refund
+          enum:
+            - SUCCESS
+            - EXPIRED
+            - CANCELLED_BY_MERCHANT
+            - CANCELLED_BY_CUSTOMER
+        successResult:
+          type: "null"
+          $ref: "#/components/schemas/RefundSuccessResult"
+          description: "Success details, present only when state is SUCCESS"
+      required:
+        - completedAt
+        - state
+    RefundLink:
+      type: object
+      description: Refund link creation response containing the refund URL
+      properties:
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            Absolute expiry timestamp in ISO 8601 UTC format indicating when the refund link will expire.
+            After this time, the refund link becomes invalid and users cannot initiate refunds.
+            An expired refund link will trigger a callback notification with status EXPIRED.
+
+            Calculate from: createdAt + expiresIn seconds from the original request.
+          examples:
+            - 2025-11-15T14:30:00Z
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        paymentKey:
+          type: string
+          description: |
+            Unique payment identifier.
+            Use this identifier to check payment status via GET /epay-api/payments/{paymentKey} or to cancel the payment link.
+            This key is different from the merchant reference and is generated by the E-Pay system.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+        refundKey:
+          type: string
+          description: |
+            Unique refund identifier.
+            Use this identifier to check refund status via GET /epay-api/refunds/{refundKey} or to cancel the refund link.
+            This key is different from the merchant reference and is generated by the E-Pay system.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+        refundUrl:
+          type: string
+          description: |
+            Complete refund page URL where customers or merchants complete their refund.
+            Share this URL with customers via SMS, email, or redirect the user directly to this URL.
+            The URL remains valid until the expiry time specified in expiresAt.
+            The URL format is: https://e.payat.io/{merchantId}/{expiryDate}/{sessionId}/refund
+
+            Security: The URL is non-guessable and uses a cryptographically secure UUID.
+          examples:
+            - https://e.payat.io/110000/20260410/d1bf5d0b-e899-4921-a7be-c9b5732216c1/refund
+      required:
+        - expiresAt
+        - merchantReference
+        - paymentKey
+        - refundKey
+        - refundUrl
+    RefundMethod:
+      type: object
+      description: Refund method details including network and tender type information
+      properties:
+        network:
+          $ref: "#/components/schemas/Network"
+          description: Refund network used for the transaction
+        tender:
+          $ref: "#/components/schemas/RefundTender"
+          description: Refund tender details
+      required:
+        - network
+        - tender
+    RefundState:
+      type: object
+      description: |
+        Current state of the refund.
+
+        **Important:** Exactly one of `finalized` or `active` will always be present, never both, never neither. Webhooks
+        will only ever return `RefundState` with `finalized`, never active. Polling can return either `finalized` or
+        `active`.
+
+        If 'finalized' is present:
+        - Refund has reached a terminal state (SUCCESS, EXPIRED, CANCELLED_BY_CUSTOMER, or CANCELLED_BY_MERCHANT)
+        - A webhook will be sent for this refund link
+
+        If 'active' is present:
+        - Refund is still in progress (OPEN, PENDING, or MANUAL_INVESTIGATION)
+        - The refund has not been finalized yet
+      properties:
+        active:
+          type: "null"
+          $ref: "#/components/schemas/RefundActive"
+          description: |
+            Active refund details when the refund link is not yet finalized. Exactly one of `finalized` or `active`
+            will be present - if this field is present, `finalized` will be null. This will never be present when
+            delivered via webhook. This might be present when polling the `getRefundState` API.
+        createdAt:
+          type: string
+          format: date-time
+          description: |
+            Timestamp when the refund was created in ISO 8601 format.
+          examples:
+            - 2025-11-15T14:00:00Z
+        events:
+          type: array
+          description: |
+            Chronological list of all user interactions with this refund link.
+            Each attempt records a specific action such as opening the link, selecting a refund method, or completing a refund.
+
+            Use this detailed history to:
+            - Debug refund issues
+            - Understand the refund journey of the user
+            - Identify drop-off points in the refund flow
+            - Track multiple refund attempts by the same user
+          items:
+            $ref: "#/components/schemas/RefundEvent"
+        finalized:
+          type: "null"
+          $ref: "#/components/schemas/RefundFinalized"
+          description: |
+            Finalization details when the refund has reached a terminal state (completed, expired, cancelled by merchant, or
+            cancelled by customer). Exactly one of `finalized` or `active` will be present - if this field is present,
+            `active` will be null. This will always be present when delivered via webhook.
+        merchantReference:
+          type: string
+          description: |
+            Merchant's reference for the transaction (order ID, invoice number, etc.)
+          examples:
+            - ORDER12345ABCD
+          maxLength: 36
+          minLength: 10
+        metadata:
+          type: object
+          additionalProperties:
+            type: string
+            description: |
+              Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+              returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+              Constraints:
+              - Maximum 10 entries
+              - Total size: max 500 characters (all keys + values combined)
+              - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+            examples:
+              - |
+                {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+          description: |
+            Custom key-value pairs for storing additional context. The metadata will be echoed back in the state
+            returned by the webhook or polling. Use this for your internal segmentation or reporting.
+
+            Constraints:
+            - Maximum 10 entries
+            - Total size: max 500 characters (all keys + values combined)
+            - Only works with simple, flat structures. This does not support complex (nested) JSON objects.
+          examples:
+            - |
+              {"order_type": "subscription", "plan": "premium", "customer_id": "CUST-789"}
+        refundKey:
+          type: string
+          description: |
+            Unique refund identifier.
+            Use this identifier to check refund status via GET /epay-api/refunds/{refundKey} or to cancel the refund link.
+            This key is different from the merchant reference and is generated by the E-Pay system.
+          examples:
+            - 20250519-d1bf5d0b-e899-4921-a7be-c9b5732216c1
+      required:
+        - createdAt
+        - events
+        - merchantReference
+        - refundKey
+    RefundSuccessResult:
+      type: object
+      description: Details of a successfully completed refund
+      properties:
+        refundMethod:
+          $ref: "#/components/schemas/RefundMethod"
+          description: Refund method used to complete the transaction
+        transactionId:
+          type: string
+          description: Unique transaction identifier from the refund processor
+          examples:
+            - "1454382778604193217"
+      required:
+        - refundMethod
+        - transactionId
+    RefundTender:
+      type: object
+      properties:
+        amount:
+          type: integer
+          format: int64
+          description: "Refund amount in cents (e.g., 10000 = R100.00, 50 = R0.50)"
+          examples:
+            - 10000
+        tenderType:
+          $ref: "#/components/schemas/RefundTenderType"
+          description: The type of tender used for the refund
+      required:
+        - amount
+        - tenderType
+    RefundTenderType:
+      type: object
+      description: The type of tender used for the refund. `TenderType` is mutually
+        exclusive. Only one of its fields will be present.
+      properties:
+        card:
+          type: "null"
+          $ref: "#/components/schemas/RefundCard"
+          description: "Card refund details, present when a refund was made to a card"
+        cash:
+          type: "null"
+          $ref: "#/components/schemas/Cash"
+          description: "Cash refund details, present when a refund was made in cash\
+            \ at a retailer"
+        eftCredit:
+          type: "null"
+          $ref: "#/components/schemas/EftCredit"
+          description: "EFT credit refund details, present when a refund was made\
+            \ via EFT"
+        voucher:
+          type: "null"
+          $ref: "#/components/schemas/Voucher"
+          description: "Voucher refund details, present when a refund was made using\
+            \ a voucher"
+    StoreOfValue:
+      type: object
+      description: Store of value for EFT transactions
+      properties:
+        name:
+          type: string
+    SuccessResult:
+      type: object
+      description: Details of a successfully completed payment
+      properties:
+        paymentMethod:
+          $ref: "#/components/schemas/PaymentMethod"
+          description: Payment method used to complete the transaction
+        transactionId:
+          type: string
+          description: Unique transaction identifier from the payment processor
+          examples:
+            - "1454382778604193217"
+      required:
+        - paymentMethod
+        - transactionId
+    Tender:
+      type: object
+      properties:
+        amount:
+          type: integer
+          format: int64
+          description: "Payment amount in cents (e.g., 10000 = R100.00, 50 = R0.50)"
+          examples:
+            - 10000
+        app:
+          type: "null"
+          $ref: "#/components/schemas/App"
+          description: Payment application or digital wallet. This field will only
+            be present if the payment was performed via one of the listed apps.
+        tenderType:
+          $ref: "#/components/schemas/TenderType"
+          description: "Payment tender containing one of: card, cash, EFT, or voucher."
+      required:
+        - amount
+        - tenderType
+    TenderType:
+      type: object
+      description: |
+        Payment tender containing one of: card, cash, EFT, or voucher.
+
+        *NOTE*: `TenderType` is mutually exclusive. Only one of its fields will be present.
+
+        *NOTE*: In future, we may add new tender types. To ensure that your implementation is forward-compatible, add
+        fallback logic for the scenario where none of the expected tender types arrive (i.e. it is a new/unnacounted-for
+        tender type).
+      properties:
+        card:
+          type: "null"
+          $ref: "#/components/schemas/Card"
+          description: "Card payment details, present when payment was made by card"
+        cash:
+          type: "null"
+          $ref: "#/components/schemas/Cash"
+          description: "Cash payment details, present when payment was made in cash\
+            \ at a retailer"
+        eftCredit:
+          type: "null"
+          $ref: "#/components/schemas/EftCredit"
+          description: "EFT credit (push) payment details, present when payment was\
+            \ made via EFT credit"
+        eftDebit:
+          type: "null"
+          $ref: "#/components/schemas/EftDebit"
+          description: "EFT debit (pull) payment details, present when payment was\
+            \ made via EFT debit"
+        voucher:
+          type: "null"
+          $ref: "#/components/schemas/Voucher"
+          description: "Voucher payment details, present when payment was made using\
+            \ a voucher"
+    Voucher:
+      type: object
+      description: Voucher-based payment
+      properties:
+        maskedVoucherNumber:
+          type:
+            - string
+            - "null"
+          description: Masked voucher number for display purposes
+          example: '****5678'
+  securitySchemes:
+    apiKeyWebhook:
+      type: apiKey
+      name: X-API-Key
+      in: header
+    basicAuthWebhook:
+      type: http
+      scheme: basic
+    oAuthProd:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://e-api.payat-labs.io/oauth/v1/token
+          scopes:
+            "60443fdb-2321-4eca-bd14-674887ca2f38": A unique key used to identify
+              the type of API access required. Used for production.
+    oAuthQA:
+      type: oauth2
+      description: |
+        **QA/Sandbox Credentials:**
+        - username: `epay-sandbox`
+        - password: `epay-sandbox-password`
+      flows:
+        clientCredentials:
+          tokenUrl: https://e-api.staging-payat-labs.io/oauth/v1/token
+          scopes:
+            fd7e009f-52a7-48d2-832a-19d5a8992fc1: A unique key used to identify the
+              type of API access required. Used for QA testing.
+    oAuthWebhook:
+      type: oauth2
+      flows:
+        clientCredentials:
+          tokenUrl: https://your-auth-server.io
+          scopes: { }

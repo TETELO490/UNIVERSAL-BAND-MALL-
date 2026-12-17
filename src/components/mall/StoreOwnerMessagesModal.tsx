@@ -1,6 +1,7 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
 import { StoreMessage } from '../../types';
+import { getDeliveryOptionLabel } from '../../utils/mallFees';
 import {
   getUserOwnedStoreIds,
   isUserVerifiedAdminSession,
@@ -400,8 +401,10 @@ export const StoreOwnerMessagesModal: React.FC<StoreOwnerMessagesModalProps> = (
                       <p className="text-[11px] text-gray-700 font-medium leading-relaxed">
                         {msg.itemsSummary || msg.message}
                       </p>
-                      {isDelivery && linkedOrder?.deliveryFee && (
-                          <div className="text-[11px] font-bold text-amber-700">Delivery Fee: R{linkedOrder.deliveryFee.toFixed(2)}</div>
+                      {isDelivery && typeof linkedOrder?.deliveryFee === 'number' && (
+                        <div className="text-[11px] font-bold text-amber-700">
+                          {getDeliveryOptionLabel(linkedOrder.deliveryType, linkedOrder.deliveryTypeLabel)} Fee: R{linkedOrder.deliveryFee.toFixed(2)}
+                        </div>
                       )}
                     </div>
 

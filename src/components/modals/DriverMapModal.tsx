@@ -1,7 +1,8 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
 import L from 'leaflet';
-import { X, MapPin, Navigation, Crosshair, Radio } from 'lucide-react';
+import { X, MapPin, Navigation, Crosshair, Radio, MessageSquare, Phone } from 'lucide-react';
 import { ensureLocationPermission } from '../../utils/nativePermissions';
+import { db, doc, onSnapshot } from '../../supabase';
 import {
   formatDistance,
   formatGeolocationError,
@@ -13,6 +14,7 @@ import {
 interface DriverMapModalProps {
   isOpen: boolean;
   onClose: () => void;
+  orderId?: string;
   orderNumber?: string;
   orderStatus?: string;
   storeLat?: number;
@@ -23,7 +25,14 @@ interface DriverMapModalProps {
   driverLng?: number;
   storeLabel?: string;
   customerLabel?: string;
+  viewerRole?: 'driver' | 'customer';
+  driverName?: string;
+  driverPlate?: string;
+  driverPhone?: string;
+  driverLocationUpdatedAt?: string;
   onDriverLocationUpdate?: (coords: { lat: number; lng: number; accuracy?: number }) => void;
+  onOpenChat?: () => void;
+  unreadChatCount?: number;
 }
 
 interface LatLng {
@@ -51,6 +60,7 @@ async function fetchOsrmRoute(from: LatLng, to: LatLng): Promise<[number, number
 export const DriverMapModal: React.FC<DriverMapModalProps> = ({
   isOpen,
   onClose,
+  orderId,
   orderNumber,
   orderStatus,
   storeLat,
@@ -61,8 +71,16 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
   driverLng,
   storeLabel,
   customerLabel,
+  viewerRole = 'driver',
+  driverName,
+  driverPlate,
+  driverPhone,
+  driverLocationUpdatedAt,
   onDriverLocationUpdate,
+  onOpenChat,
+  unreadChatCount = 0,
 }) => {
+  const isCustomerView = viewerRole === 'customer';
   const mapContainerRef = useRef<HTMLDivElement>(null);
   const mapRef = useRef<L.Map | null>(null);
   const shopMarkerRef = useRef<L.Marker | null>(null);
@@ -83,27 +101,83 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
 
   const hasValidStore = isValidCoordinatePair(storeLat, storeLng);
   const hasValidCustomer = isValidCoordinatePair(customerLat, customerLng);
-  const isPickedUpFromShop = orderStatus === 'out_for_delivery' || orderStatus === 'collected_by_driver';
+  const [syncedOrderStatus, setSyncedOrderStatus] = useState<string | undefined>(orderStatus);
+  useEffect(() => {
+    setSyncedOrderStatus(orderStatus);
+  }, [orderStatus]);
+  const effectiveStatus = syncedOrderStatus || orderStatus;
+  const isPickedUpFromShop = effectiveStatus === 'out_for_delivery' || effectiveStatus === 'collected_by_driver';
 
   const [liveDriverCoords, setLiveDriverCoords] = useState<{ lat: number; lng: number; accuracy?: number } | null>(
     isValidCoordinatePair(driverLat, driverLng)
       ? { lat: driverLat as number, lng: driverLng as number }
       : null
   );
-  const [geoStatus, setGeoStatus] = useState<string>('Acquiring live GPS...');
-  const [lastUpdatedTime, setLastUpdatedTime] = useState<string>('');
-  const [followDriver, setFollowDriver] = useState<boolean>(false);
+  const [geoStatus, setGeoStatus] = useState<string>(
+    isCustomerView ? 'Connecting to driver live GPS...' : 'Acquiring live GPS...'
+  );
+  const [lastUpdatedTime, setLastUpdatedTime] = useState<string>(
+    driverLocationUpdatedAt
+      ? new Date(driverLocationUpdatedAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : ''
+  );
+  const [followDriver, setFollowDriver] = useState<boolean>(isCustomerView);
 
-  // Sync initial prop coords if provided
+  // Sync incoming driver coords (especially critical for real-time customer viewer)
   useEffect(() => {
-    if (isValidCoordinatePair(driverLat, driverLng) && !liveDriverCoords) {
+    if (isValidCoordinatePair(driverLat, driverLng)) {
       setLiveDriverCoords({ lat: driverLat as number, lng: driverLng as number });
+      if (isCustomerView) {
+        setGeoStatus(driverName ? `${driverName} • Live GPS active` : 'Driver live GPS active');
+        if (driverLocationUpdatedAt) {
+          setLastUpdatedTime(
+            new Date(driverLocationUpdatedAt).toLocaleTimeString([], {
+              hour: '2-digit',
+              minute: '2-digit',
+              second: '2-digit',
+            })
+          );
+        }
+      }
+    } else if (isCustomerView) {
+      setGeoStatus(
+        effectiveStatus === 'driver_assigned' || isPickedUpFromShop
+          ? 'Waiting for driver GPS signal...'
+          : 'Tracking starts once a driver accepts your delivery'
+      );
     }
-  }, [driverLat, driverLng, liveDriverCoords]);
+  }, [driverLat, driverLng, driverLocationUpdatedAt, isCustomerView, driverName, effectiveStatus, isPickedUpFromShop]);
 
-  // Continuous 5-second live GPS tracker for driver
+  // Direct document listener in customer viewer mode so map reflects driver moves immediately
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen || !isCustomerView || !orderId) return;
+    const unsub = onSnapshot(
+      doc(db, 'mall_orders', orderId),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as any;
+        if (data?.status) setSyncedOrderStatus(data.status);
+        if (isValidCoordinatePair(data?.driverLat, data?.driverLng)) {
+          setLiveDriverCoords({ lat: data.driverLat, lng: data.driverLng });
+          setGeoStatus(
+            data?.deliveryDriverName
+              ? `${data.deliveryDriverName} • Live GPS active`
+              : 'Driver live GPS active'
+          );
+          const ts = data?.driverLocationUpdatedAt || new Date().toISOString();
+          setLastUpdatedTime(
+            new Date(ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+          );
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [isOpen, isCustomerView, orderId]);
+
+  // Continuous 5-second live GPS tracker (DRIVER ONLY — never overwrite driver GPS from customer device)
+  useEffect(() => {
+    if (!isOpen || isCustomerView) return;
 
     let cancelled = false;
     let watchId: number | null = null;
@@ -206,7 +280,7 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
         clearInterval(intervalId);
       }
     };
-  }, [isOpen]);
+  }, [isOpen, isCustomerView]);
 
   // Helper to fit all active points nicely
   const fitAllRoutePoints = useCallback(() => {
@@ -383,7 +457,11 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
           zIndexOffset: 1000,
         })
           .addTo(map)
-          .bindPopup('<b>YOU (DRIVER — LIVE)</b>');
+          .bindPopup(
+            isCustomerView
+              ? buildSafePopupContent('DRIVER LIVE', driverName || 'Assigned Courier')
+              : buildSafePopupContent('YOU (DRIVER — LIVE)', driverName || 'Courier')
+          );
       } else {
         driverMarkerRef.current.setLatLng([driverPos.lat, driverPos.lng]);
       }
@@ -561,26 +639,53 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
           <div>
             <div className="flex items-center gap-2">
               <h2 className="font-black text-sm">
-                {orderNumber ? `Route • ${orderNumber}` : 'Live Delivery Route'}
+                {isCustomerView
+                  ? orderNumber
+                    ? `Live Driver • ${orderNumber}`
+                    : 'Live Driver Tracker'
+                  : orderNumber
+                  ? `Route • ${orderNumber}`
+                  : 'Live Delivery Route'}
               </h2>
               <span className="bg-emerald-400 text-black text-[9px] font-black px-2 py-0.5 rounded-full flex items-center gap-1">
                 <Radio className="w-2.5 h-2.5 animate-pulse" />
-                5s LIVE GPS
+                {isCustomerView ? 'LIVE TRACK' : '5s LIVE GPS'}
               </span>
             </div>
             <p className="text-[10px] text-blue-100 mt-0.5">
-              {isPickedUpFromShop
+              {isCustomerView
+                ? isPickedUpFromShop
+                  ? `${driverName || 'Your driver'} is on the way to you`
+                  : `${driverName || 'Driver'} is heading to ${storeLabel || 'the store'}`
+                : isPickedUpFromShop
                 ? 'Active Leg: Driver 🛵 → Customer 🏠'
                 : 'Full Route: Driver 🛵 → Shop 🏪 → Customer 🏠'}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 transition cursor-pointer"
-          >
-            <X className="w-4 h-4" />
-          </button>
+          <div className="flex items-center gap-1.5">
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="relative px-2.5 py-1.5 rounded-full bg-[#FACC15] hover:bg-yellow-300 text-black font-black text-[10px] flex items-center gap-1 cursor-pointer shadow"
+              >
+                <MessageSquare className="w-3.5 h-3.5" />
+                <span>Chat / VN</span>
+                {unreadChatCount > 0 && (
+                  <span className="px-1.5 py-0.2 rounded-full bg-[#D32F2F] text-white text-[9px] font-black">
+                    {unreadChatCount}
+                  </span>
+                )}
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              className="p-1.5 rounded-full bg-white/10 hover:bg-white/20 transition cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
         </div>
 
         {/* Live GPS & Route Leg Summary Bar */}
@@ -610,7 +715,7 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
             {!hasValidStore && !hasValidCustomer
               ? '⚠️ Shop and Customer GPS pins are missing on this order.'
               : !hasValidStore
-              ? '⚠️ Shop GPS pin not registered yet — edit store and tap "Use My Location".'
+              ? '⚠️ Shop GPS pin not registered yet.'
               : '⚠️ Customer GPS pin not saved on this order.'}
           </div>
         )}
@@ -621,7 +726,9 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
           {!initialCenter && (
             <div className="absolute inset-0 z-[500] bg-gray-900/85 text-white flex flex-col items-center justify-center p-6 text-center space-y-2">
               <Radio className="w-8 h-8 text-[#FACC15] animate-pulse" />
-              <p className="text-sm font-black">Locking Your Real GPS Location...</p>
+              <p className="text-sm font-black">
+                {isCustomerView ? 'Waiting for Driver Live Location...' : 'Locking Your Real GPS Location...'}
+              </p>
               <p className="text-xs text-gray-300 max-w-xs">{geoStatus}</p>
             </div>
           )}
@@ -630,7 +737,11 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
           <div className="absolute top-2.5 left-2.5 z-[400] bg-white/95 backdrop-blur-xs border border-gray-200 rounded-xl px-2.5 py-1.5 shadow-md text-[10px] font-bold space-y-0.5">
             <div className="flex items-center gap-1.5 text-[#0D47A1]">
               <span>🛵</span>
-              <span>You (Live every 5s)</span>
+              <span>
+                {isCustomerView
+                  ? `Driver: ${driverName || 'Courier'}`
+                  : 'You (Live every 5s)'}
+              </span>
             </div>
             <div className="flex items-center gap-1.5 text-[#D32F2F]">
               <span>🏪</span>
@@ -638,7 +749,9 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
             </div>
             <div className="flex items-center gap-1.5 text-emerald-700">
               <span>🏠</span>
-              <span className="truncate max-w-[140px]">Customer: {customerLabel || 'Drop-off'}</span>
+              <span className="truncate max-w-[140px]">
+                {isCustomerView ? 'Your Drop-off' : `Customer: ${customerLabel || 'Drop-off'}`}
+              </span>
             </div>
           </div>
 
@@ -665,46 +778,101 @@ export const DriverMapModal: React.FC<DriverMapModalProps> = ({
               }`}
             >
               <Navigation className="w-3.5 h-3.5" />
-              <span>{followDriver ? 'Following You' : 'Follow Driver'}</span>
+              <span>{followDriver ? 'Following Driver' : 'Follow Driver'}</span>
             </button>
           </div>
         </div>
 
-        {/* Bottom Navigation Action Bar */}
-        <div className="p-3 bg-gray-50 border-t border-gray-200 space-y-2 shrink-0">
-          <div className="flex gap-2">
-            <a
-              href={storeMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex-1 py-2.5 bg-[#D32F2F] hover:bg-red-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <MapPin className="w-3.5 h-3.5" />
-              <span>1. To Shop</span>
-            </a>
-            <a
-              href={customerMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="flex-1 py-2.5 bg-[#10B981] hover:bg-emerald-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Navigation className="w-3.5 h-3.5" />
-              <span>2. To Customer</span>
-            </a>
+        {/* Bottom Action Bar */}
+        {isCustomerView ? (
+          <div className="p-3 bg-gray-50 border-t border-gray-200 space-y-2 shrink-0">
+            <div className="flex items-center justify-between text-xs px-1">
+              <div className="min-w-0">
+                <span className="font-black text-gray-900 block truncate">
+                  {driverName ? `${driverName} (${driverPlate || 'Courier'})` : 'Assigning Driver...'}
+                </span>
+                <span className="text-[11px] text-gray-600 block">
+                  {driverPoint && customerPoint
+                    ? `Approx. ${distDriverToCustomer} away from your drop-off`
+                    : isPickedUpFromShop
+                    ? 'Parcel collected from store — heading to you'
+                    : 'Driver heading to store to collect your order'}
+                </span>
+              </div>
+              {driverPhone && (
+                <a
+                  href={`tel:${driverPhone}`}
+                  className="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white font-black text-xs flex items-center gap-1.5 shrink-0"
+                >
+                  <Phone className="w-3.5 h-3.5" />
+                  <span>Call</span>
+                </a>
+              )}
+            </div>
+            {onOpenChat && (
+              <button
+                type="button"
+                onClick={onOpenChat}
+                className="w-full py-2.5 px-4 bg-[#0D47A1] hover:bg-blue-900 text-white font-black text-xs rounded-xl flex items-center justify-center gap-2 cursor-pointer shadow"
+              >
+                <MessageSquare className="w-4 h-4 text-[#FACC15]" />
+                <span>
+                  Chat & Send Voice Notes to Driver
+                  {unreadChatCount > 0 ? ` (${unreadChatCount} new)` : ''}
+                </span>
+              </button>
+            )}
           </div>
+        ) : (
+          <div className="p-3 bg-gray-50 border-t border-gray-200 space-y-2 shrink-0">
+            <div className="flex gap-2">
+              <a
+                href={storeMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 bg-[#D32F2F] hover:bg-red-700 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <MapPin className="w-3.5 h-3.5" />
+                <span>1. To Shop</span>
+              </a>
+              <a
+                href={customerMapsUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="flex-1 py-2.5 bg-[#10B981] hover:bg-emerald-600 text-white font-black text-xs rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+              >
+                <Navigation className="w-3.5 h-3.5" />
+                <span>2. To Customer</span>
+              </a>
+            </div>
 
-          {!isPickedUpFromShop && shopPoint && customerPoint && (
-            <a
-              href={fullRouteMapsUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full py-2 bg-[#0D47A1] hover:bg-blue-900 text-white font-black text-[11px] rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
-            >
-              <Navigation className="w-3.5 h-3.5 text-[#FACC15]" />
-              <span>Open Full Route (Driver → Shop → Customer) in Maps</span>
-            </a>
-          )}
-        </div>
+            <div className="flex gap-2">
+              {!isPickedUpFromShop && shopPoint && customerPoint && (
+                <a
+                  href={fullRouteMapsUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="flex-1 py-2 bg-[#0D47A1] hover:bg-blue-900 text-white font-black text-[11px] rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Navigation className="w-3.5 h-3.5 text-[#FACC15]" />
+                  <span>Full Route (Maps)</span>
+                </a>
+              )}
+              {onOpenChat && (
+                <button
+                  type="button"
+                  onClick={onOpenChat}
+                  className="flex-1 py-2 px-3 bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-[11px] rounded-xl flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <MessageSquare className="w-3.5 h-3.5" />
+                  <span>
+                    Customer Chat / VN{unreadChatCount > 0 ? ` (${unreadChatCount})` : ''}
+                  </span>
+                </button>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );

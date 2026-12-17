@@ -1,12 +1,16 @@
 package com.universalband.mall;
 
 import android.content.Intent;
+import android.graphics.Color;
+import android.graphics.drawable.ColorDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.view.View;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebView;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
+import androidx.core.splashscreen.SplashScreen;
 import com.getcapacitor.BridgeActivity;
 import com.getcapacitor.BridgeWebViewClient;
 import java.util.Locale;
@@ -23,6 +27,7 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
+        SplashScreen.installSplashScreen(this);
         registerPlugin(NativePermissionsPlugin.class);
 
         permissionLauncher = registerForActivityResult(
@@ -49,10 +54,25 @@ public class MainActivity extends BridgeActivity {
 
         super.onCreate(savedInstanceState);
 
+        if (getWindow() != null) {
+            getWindow().setBackgroundDrawable(new ColorDrawable(Color.BLACK));
+            getWindow().setStatusBarColor(Color.BLACK);
+            getWindow().setNavigationBarColor(Color.BLACK);
+            View decor = getWindow().getDecorView();
+            if (decor != null) {
+                decor.setBackgroundColor(Color.BLACK);
+            }
+        }
+
         // Strictly block external app deep links (snapscan://, intent://, market://, play.google.com)
         // and keep all https:// SnapScan payment pages inside the in-app WebView
         if (getBridge() != null && getBridge().getWebView() != null) {
-            getBridge().getWebView().setWebViewClient(new BridgeWebViewClient(getBridge()) {
+            WebView webView = getBridge().getWebView();
+            webView.setBackgroundColor(Color.BLACK);
+            if (webView.getParent() instanceof View) {
+                ((View) webView.getParent()).setBackgroundColor(Color.BLACK);
+            }
+            webView.setWebViewClient(new BridgeWebViewClient(getBridge()) {
                 private boolean handlePaymentUrlGuard(WebView view, String rawUrl) {
                     if (rawUrl == null || rawUrl.trim().isEmpty()) {
                         return true;

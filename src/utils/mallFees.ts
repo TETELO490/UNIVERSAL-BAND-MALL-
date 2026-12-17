@@ -1,3 +1,5 @@
+import { DeliveryOptionType, DeliveryPricingConfig, Store } from '../types';
+
 /**
  * Universal Band Mall Fee Calculation Rules
  * 
@@ -7,7 +9,6 @@
  *    an R5.00 fee applies where R2.00 is credited to the store owner's wallet and R3.00 is credited to the platform owner.
  */
 
-// Saved production fee values — restore these when testing is complete:
 export const PRODUCTION_MALL_FEES = {
   FLAT_FEE: 4,
   PER_ITEM_FEE: 1,
@@ -18,16 +19,82 @@ export const PRODUCTION_MALL_FEES = {
   PHONE_LOOKUP_PLATFORM_SHARE: 3,
 } as const;
 
-// Temporarily zeroed out for testing so test payments cost as little as possible
 export const MALL_FEES = {
-  FLAT_FEE: 0,
-  PER_ITEM_FEE: 0,
-  FEE_CAP: 0,
-  DEFAULT_DELIVERY_FEE: 0,
-  PHONE_LOOKUP_TOTAL: 0,
-  PHONE_LOOKUP_STORE_SHARE: 0,
-  PHONE_LOOKUP_PLATFORM_SHARE: 0,
+  ...PRODUCTION_MALL_FEES,
 };
+
+export const DEFAULT_DELIVERY_PRICING: DeliveryPricingConfig = {
+  onRoad: 25,
+  house: 35,
+  callOut: 50,
+};
+
+export const DELIVERY_OPTION_META: Record<
+  DeliveryOptionType,
+  { key: keyof DeliveryPricingConfig; label: string; shortLabel: string; description: string }
+> = {
+  on_road: {
+    key: 'onRoad',
+    label: 'On-Road Delivery',
+    shortLabel: 'On-Road',
+    description: 'Meet the courier along the main road / nearby drop point',
+  },
+  house: {
+    key: 'house',
+    label: 'Delivery to Your House',
+    shortLabel: 'House Delivery',
+    description: 'Delivered straight to your home / house gate',
+  },
+  call_out: {
+    key: 'callOut',
+    label: 'Call Out',
+    shortLabel: 'Call Out',
+    description: 'Special call-out delivery service',
+  },
+};
+
+const parseNonNegativePrice = (val: unknown, fallback: number): number => {
+  if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+    return Math.round(val * 100) / 100;
+  }
+  if (typeof val === 'string' && val.trim() !== '') {
+    const parsed = Number(val);
+    if (Number.isFinite(parsed) && parsed >= 0) {
+      return Math.round(parsed * 100) / 100;
+    }
+  }
+  return fallback;
+};
+
+export function normalizeDeliveryPricing(
+  raw?: Partial<DeliveryPricingConfig> | null,
+  fallback: DeliveryPricingConfig = DEFAULT_DELIVERY_PRICING
+): DeliveryPricingConfig {
+  return {
+    onRoad: parseNonNegativePrice(raw?.onRoad, fallback.onRoad),
+    house: parseNonNegativePrice(raw?.house, fallback.house),
+    callOut: parseNonNegativePrice(raw?.callOut, fallback.callOut),
+  };
+}
+
+export function resolveStoreDeliveryPricing(
+  store?: Pick<Store, 'deliveryPrices'> | null,
+  globalPricing?: Partial<DeliveryPricingConfig> | null
+): DeliveryPricingConfig {
+  const base = normalizeDeliveryPricing(globalPricing, DEFAULT_DELIVERY_PRICING);
+  return normalizeDeliveryPricing(store?.deliveryPrices, base);
+}
+
+export function getDeliveryOptionLabel(
+  deliveryType?: DeliveryOptionType | string | null,
+  explicitLabel?: string | null
+): string {
+  if (explicitLabel && explicitLabel.trim()) return explicitLabel.trim();
+  if (deliveryType === 'on_road') return DELIVERY_OPTION_META.on_road.label;
+  if (deliveryType === 'house') return DELIVERY_OPTION_META.house.label;
+  if (deliveryType === 'call_out') return DELIVERY_OPTION_META.call_out.label;
+  return 'Delivery to Address';
+}
 
 /**
  * Calculates the customer checkout platform fee based on total item quantity.

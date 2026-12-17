@@ -189,8 +189,8 @@ export const FoodReserveModal: React.FC<FoodReserveModalProps> = ({
       return;
     }
 
-    if (paymentMethod === 'payat' && totalPrice < 0.01) {
-      setReservationError(`Pay@ Gateway requires at least R0.01 (currently R${totalPrice.toFixed(2)}). Use Wallet for R0.00 items.`);
+    if (paymentMethod === 'payat' && totalPrice < 5) {
+      setReservationError(`Pay@ Gateway requires at least R5.00 (currently R${totalPrice.toFixed(2)}). Use Wallet for items under R5.00.`);
       return;
     }
 

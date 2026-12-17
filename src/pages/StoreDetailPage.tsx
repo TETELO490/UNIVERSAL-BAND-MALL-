@@ -46,6 +46,7 @@ import {
   WifiOff,
   Edit3,
   User,
+  Truck,
 } from 'lucide-react';
 import { getEventTicketStats } from '../utils/eventTicketLimit';
 import { FoodReserveModal } from '../components/modals/FoodReserveModal';
@@ -56,7 +57,8 @@ import { StoreOwnerMessagesModal } from '../components/mall/StoreOwnerMessagesMo
 import { StoreWorkersModal } from '../components/mall/StoreWorkersModal';
 import { DatePickerInput } from '../components/DatePickerInput';
 import { isSameDay } from '../utils/dateHelper';
-import { MallOrder } from '../types';
+import { DeliveryPricingConfig, MallOrder } from '../types';
+import { resolveStoreDeliveryPricing } from '../utils/mallFees';
 import { MealCustomizerModal } from '../components/modals/MealCustomizerModal';
 import {
   doesUserOwnMallOrder,
@@ -95,12 +97,21 @@ export const StoreDetailPage: React.FC = () => {
     updateStorePresence,
     checkIsStoreOnline,
     addWalletTransaction,
+    updateStore,
+    deliveryPricing,
   } = useApp();
 
   const [showDeleteStoreConfirm, setShowDeleteStoreConfirm] = useState(false);
   const [isDeletingStore, setIsDeletingStore] = useState(false);
   const [confirmDeleteEventId, setConfirmDeleteEventId] = useState<string | null>(null);
   const [isDeletingEvent, setIsDeletingEvent] = useState(false);
+
+  // Delivery Pricing Editor Modal State
+  const [showDeliveryPricingModal, setShowDeliveryPricingModal] = useState<boolean>(false);
+  const [dpOnRoad, setDpOnRoad] = useState<string>('');
+  const [dpHouse, setDpHouse] = useState<string>('');
+  const [dpCallOut, setDpCallOut] = useState<string>('');
+  const [isSavingDeliveryPrices, setIsSavingDeliveryPrices] = useState<boolean>(false);
 
   // Universal Band Mall Modals State
   const [isCartOpen, setIsCartOpen] = useState<boolean>(false);
@@ -1201,6 +1212,22 @@ export const StoreDetailPage: React.FC = () => {
                 >
                   <Calendar className="w-4 h-4 stroke-[3]" />
                   <span>Add an Event</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const current = resolveStoreDeliveryPricing(store, deliveryPricing);
+                    setDpOnRoad(String(current.onRoad));
+                    setDpHouse(String(current.house));
+                    setDpCallOut(String(current.callOut));
+                    setShowDeliveryPricingModal(true);
+                  }}
+                  className="bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow transition cursor-pointer"
+                  title="Set 3 delivery option prices: On-Road, To House, Call Out"
+                >
+                  <Truck className="w-4 h-4 stroke-[2.5]" />
+                  <span>Delivery Prices</span>
                 </button>
 
                 <button
@@ -2497,6 +2524,131 @@ export const StoreDetailPage: React.FC = () => {
         isOpen={isWorkersModalOpen}
         onClose={() => setIsWorkersModalOpen(false)}
       />
+
+      {/* Store Owner 3-Tier Delivery Pricing Modal */}
+      {showDeliveryPricingModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4">
+          <div className="bg-[#151515] border border-[#FACC15]/40 rounded-3xl w-full max-w-md p-5 space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <div className="w-9 h-9 rounded-xl bg-emerald-600/20 border border-emerald-500/40 text-emerald-400 flex items-center justify-center">
+                  <Truck className="w-5 h-5" />
+                </div>
+                <div>
+                  <h3 className="text-sm font-black text-white">Delivery Prices (3 Options)</h3>
+                  <p className="text-[11px] text-gray-400">{store.name}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowDeliveryPricingModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-gray-300 flex items-center justify-center cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <p className="text-xs text-gray-300 leading-relaxed">
+              Set the 3 delivery fees customers can choose from at checkout:
+            </p>
+
+            <form
+              onSubmit={async (e) => {
+                e.preventDefault();
+                const nextPrices: DeliveryPricingConfig = {
+                  onRoad: Math.max(0, Number(dpOnRoad) || 0),
+                  house: Math.max(0, Number(dpHouse) || 0),
+                  callOut: Math.max(0, Number(dpCallOut) || 0),
+                };
+                setIsSavingDeliveryPrices(true);
+                await updateStore(store.id, { deliveryPrices: nextPrices });
+                setIsSavingDeliveryPrices(false);
+                setShowDeliveryPricingModal(false);
+                setToast({
+                  message: `Saved delivery prices: On-Road R${nextPrices.onRoad.toFixed(2)}, House R${nextPrices.house.toFixed(2)}, Call Out R${nextPrices.callOut.toFixed(2)}`,
+                  type: 'success',
+                });
+              }}
+              className="space-y-3"
+            >
+              <div className="space-y-1">
+                <label className="text-[11px] font-black text-gray-200 block">
+                  1. On-Road Delivery (ZAR)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={dpOnRoad}
+                  onChange={(e) => setDpOnRoad(e.target.value)}
+                  className="w-full bg-black/70 border border-white/15 rounded-xl px-3 py-2.5 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                />
+                <span className="text-[10px] text-gray-400 block">
+                  Customer meets the courier along the main road
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-black text-gray-200 block">
+                  2. Delivery to Your House (ZAR)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={dpHouse}
+                  onChange={(e) => setDpHouse(e.target.value)}
+                  className="w-full bg-black/70 border border-white/15 rounded-xl px-3 py-2.5 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                />
+                <span className="text-[10px] text-gray-400 block">
+                  Direct drop-off to the customer&apos;s house / gate
+                </span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[11px] font-black text-gray-200 block">
+                  3. Call Out (ZAR)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  required
+                  value={dpCallOut}
+                  onChange={(e) => setDpCallOut(e.target.value)}
+                  className="w-full bg-black/70 border border-white/15 rounded-xl px-3 py-2.5 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                />
+                <span className="text-[10px] text-gray-400 block">
+                  Special call-out delivery service
+                </span>
+              </div>
+
+              <div className="flex items-center gap-2 pt-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDpOnRoad(String(deliveryPricing.onRoad));
+                    setDpHouse(String(deliveryPricing.house));
+                    setDpCallOut(String(deliveryPricing.callOut));
+                  }}
+                  className="px-3 py-2.5 rounded-xl bg-white/10 hover:bg-white/20 text-gray-200 font-bold text-xs transition cursor-pointer"
+                >
+                  Reset to Default
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingDeliveryPrices}
+                  className="flex-1 py-2.5 px-4 rounded-xl bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs transition cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingDeliveryPrices ? 'Saving...' : 'Save 3 Delivery Prices'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

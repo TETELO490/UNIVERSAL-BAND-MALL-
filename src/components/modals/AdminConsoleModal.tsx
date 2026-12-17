@@ -30,6 +30,7 @@ import {
   MessageSquare,
   AlertCircle,
   ArrowLeft,
+  Truck,
 } from 'lucide-react';
 import { TicketQrScannerModal } from './TicketQrScannerModal';
 import { VendorPosScannerModal } from './VendorPosScannerModal';
@@ -37,7 +38,8 @@ import { SendPayshapRequestModal } from './SendPayshapRequestModal';
 import { maskPhoneNumber, normalizePhone } from '../../utils/attendanceService';
 import { getEventTicketStats, getTicketQuantity } from '../../utils/eventTicketLimit';
 import { isTicketWaitingPayment, isTicketPaid } from '../../utils/ticketStatus';
-import { AttendanceStatus, Ticket } from '../../types';
+import { AttendanceStatus, DeliveryPricingConfig, Ticket } from '../../types';
+import { DEFAULT_DELIVERY_PRICING, resolveStoreDeliveryPricing } from '../../utils/mallFees';
 import { EventQrShareCard } from '../events/EventQrShareCard';
 
 export const AdminConsoleModal: React.FC = () => {
@@ -77,9 +79,18 @@ export const AdminConsoleModal: React.FC = () => {
     adminDeleteTicket,
     rejectTicketFromChat,
     purgeTestDataForGoLive,
+    deliveryPricing,
+    updateDeliveryPricing,
+    updateStore,
   } = useApp();
 
-  const [activeTab, setActiveTab] = useState<'PENDING_APPROVALS' | 'LIVE_EVENTS' | 'LIVE_SALES' | 'USERS_LIST' | 'STORES' | 'STAFF_WORKERS' | 'TICKETS' | 'PHONE_TRACKER' | 'SUPPORT_INBOX'>('LIVE_EVENTS');
+  const [activeTab, setActiveTab] = useState<'PENDING_APPROVALS' | 'LIVE_EVENTS' | 'LIVE_SALES' | 'USERS_LIST' | 'STORES' | 'DELIVERY_PRICING' | 'STAFF_WORKERS' | 'TICKETS' | 'PHONE_TRACKER' | 'SUPPORT_INBOX'>('LIVE_EVENTS');
+  const [globalOnRoadPrice, setGlobalOnRoadPrice] = useState<string>(String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad));
+  const [globalHousePrice, setGlobalHousePrice] = useState<string>(String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house));
+  const [globalCallOutPrice, setGlobalCallOutPrice] = useState<string>(String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut));
+  const [isSavingGlobalDelivery, setIsSavingGlobalDelivery] = useState<boolean>(false);
+  const [storePriceDrafts, setStorePriceDrafts] = useState<Record<string, { onRoad: string; house: string; callOut: string }>>({});
+  const [savingStoreDeliveryId, setSavingStoreDeliveryId] = useState<string | null>(null);
   const [adminReplyInput, setAdminReplyInput] = useState<string>('');
   const [isSendingReply, setIsSendingReply] = useState<boolean>(false);
   const [rejectTicketPrompt, setRejectTicketPrompt] = useState<{ ticketId: string; chatId: string } | null>(null);
@@ -107,6 +118,12 @@ export const AdminConsoleModal: React.FC = () => {
   const [actionMsg, setActionMsg] = useState<string | null>(null);
   const [confirmGoLivePurge, setConfirmGoLivePurge] = useState<boolean>(false);
   const [isPurgingGoLive, setIsPurgingGoLive] = useState<boolean>(false);
+
+  useEffect(() => {
+    setGlobalOnRoadPrice(String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad));
+    setGlobalHousePrice(String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house));
+    setGlobalCallOutPrice(String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut));
+  }, [deliveryPricing]);
 
   const handleClose = () => {
     setActiveModal(null);
@@ -446,6 +463,20 @@ export const AdminConsoleModal: React.FC = () => {
               Brand Logo
             </span>
           </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('DELIVERY_PRICING')}
+            className="p-1.5 rounded-xl bg-amber-500/15 border border-amber-400/40 hover:border-amber-400 text-center transition cursor-pointer flex flex-col items-center justify-center gap-0.5 group"
+            title="Set 3 Delivery Prices (On-Road, House, Call Out)"
+          >
+            <div className="w-6 h-6 rounded-lg bg-amber-400 text-black flex items-center justify-center shrink-0">
+              <Truck className="w-3.5 h-3.5 stroke-[2.5]" />
+            </div>
+            <span className="text-[9px] font-black text-white group-hover:text-amber-300 block truncate w-full">
+              Delivery Prices
+            </span>
+          </button>
         </div>
 
         {/* Go-Live Purge Legacy / Test Data Action */}
@@ -566,6 +597,20 @@ export const AdminConsoleModal: React.FC = () => {
           >
             <Store className="w-3.5 h-3.5" />
             <span>Stores</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('DELIVERY_PRICING')}
+            className={`py-1.5 px-2.5 rounded-lg text-[10px] font-black transition flex items-center justify-center gap-1 shrink-0 cursor-pointer ${
+              activeTab === 'DELIVERY_PRICING'
+                ? 'bg-[#FACC15] text-black shadow-sm font-extrabold'
+                : 'text-amber-300 hover:text-amber-200'
+            }`}
+            title="Configure On-Road, House & Call Out delivery prices"
+          >
+            <Truck className="w-3.5 h-3.5" />
+            <span>Delivery Prices</span>
           </button>
 
           <button
@@ -2533,6 +2578,210 @@ export const AdminConsoleModal: React.FC = () => {
             </div>
           );
         })()}
+
+        {/* TAB: DELIVERY PRICING (3 OPTIONS: ON-ROAD, HOUSE, CALL OUT) */}
+        {activeTab === 'DELIVERY_PRICING' && (
+          <div className="flex-1 overflow-y-auto space-y-3.5 pr-1 min-h-0">
+            <div className="bg-[#141414] rounded-2xl p-4 border border-[#FACC15]/30 space-y-3 shadow-md">
+              <div className="flex items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-black text-[#FACC15] uppercase tracking-wider flex items-center gap-1.5">
+                    <Truck className="w-4 h-4" />
+                    <span>Default 3 Delivery Prices (All Stores)</span>
+                  </h3>
+                  <p className="text-[10px] text-gray-400 mt-0.5">
+                    Customers choose between On-Road Delivery, Delivery to Your House, or Call Out during checkout.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                <div className="bg-black/50 p-3 rounded-xl border border-white/10 space-y-1">
+                  <label className="text-[10px] font-black text-gray-300 uppercase block">
+                    1. On-Road Delivery (R)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={globalOnRoadPrice}
+                    onChange={(e) => setGlobalOnRoadPrice(e.target.value)}
+                    placeholder={String(DEFAULT_DELIVERY_PRICING.onRoad)}
+                    className="w-full bg-[#1C1C1C] border border-white/15 rounded-lg px-3 py-2 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                  />
+                  <span className="text-[9px] text-gray-500 block">Meet courier on main road</span>
+                </div>
+
+                <div className="bg-black/50 p-3 rounded-xl border border-white/10 space-y-1">
+                  <label className="text-[10px] font-black text-gray-300 uppercase block">
+                    2. Delivery to Your House (R)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={globalHousePrice}
+                    onChange={(e) => setGlobalHousePrice(e.target.value)}
+                    placeholder={String(DEFAULT_DELIVERY_PRICING.house)}
+                    className="w-full bg-[#1C1C1C] border border-white/15 rounded-lg px-3 py-2 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                  />
+                  <span className="text-[9px] text-gray-500 block">Drop-off at customer home gate</span>
+                </div>
+
+                <div className="bg-black/50 p-3 rounded-xl border border-white/10 space-y-1">
+                  <label className="text-[10px] font-black text-gray-300 uppercase block">
+                    3. Call Out (R)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={globalCallOutPrice}
+                    onChange={(e) => setGlobalCallOutPrice(e.target.value)}
+                    placeholder={String(DEFAULT_DELIVERY_PRICING.callOut)}
+                    className="w-full bg-[#1C1C1C] border border-white/15 rounded-lg px-3 py-2 text-sm font-black text-white focus:outline-none focus:border-[#FACC15]"
+                  />
+                  <span className="text-[9px] text-gray-500 block">Special call-out delivery</span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={isSavingGlobalDelivery}
+                onClick={async () => {
+                  const nextConfig: DeliveryPricingConfig = {
+                    onRoad: Math.max(0, Number(globalOnRoadPrice) || 0),
+                    house: Math.max(0, Number(globalHousePrice) || 0),
+                    callOut: Math.max(0, Number(globalCallOutPrice) || 0),
+                  };
+                  setIsSavingGlobalDelivery(true);
+                  const ok = await updateDeliveryPricing(nextConfig);
+                  setIsSavingGlobalDelivery(false);
+                  if (ok) {
+                    setActionMsg(
+                      `Saved global delivery prices: On-Road R${nextConfig.onRoad.toFixed(2)} • House R${nextConfig.house.toFixed(2)} • Call Out R${nextConfig.callOut.toFixed(2)}`
+                    );
+                  } else {
+                    setActionMsg('Saved locally, but failed to sync global delivery prices to server.');
+                  }
+                  setTimeout(() => setActionMsg(null), 4000);
+                }}
+                className="w-full py-2.5 px-4 rounded-xl bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs transition cursor-pointer disabled:opacity-50"
+              >
+                {isSavingGlobalDelivery ? 'Saving Default Delivery Prices...' : 'Save Default 3 Delivery Prices'}
+              </button>
+            </div>
+
+            {/* Per-Store Custom 3 Delivery Prices */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <h4 className="text-[11px] font-black text-white uppercase tracking-wider">
+                  Per-Store Delivery Prices ({stores.length})
+                </h4>
+                <span className="text-[10px] text-gray-400">Override any store&apos;s 3 prices</span>
+              </div>
+
+              {stores.map((s) => {
+                const resolved = resolveStoreDeliveryPricing(s, deliveryPricing);
+                const draft = storePriceDrafts[s.id] || {
+                  onRoad: String(s.deliveryPrices?.onRoad ?? resolved.onRoad),
+                  house: String(s.deliveryPrices?.house ?? resolved.house),
+                  callOut: String(s.deliveryPrices?.callOut ?? resolved.callOut),
+                };
+
+                return (
+                  <div
+                    key={s.id}
+                    className="bg-[#141414] rounded-2xl p-3 border border-white/10 space-y-2.5"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="min-w-0">
+                        <h5 className="text-xs font-extrabold text-white truncate">{s.name}</h5>
+                        <span className="text-[10px] text-gray-400 truncate block">{s.location}</span>
+                      </div>
+                      <span className="text-[9px] font-bold px-2 py-0.5 rounded-full bg-white/5 text-gray-300 border border-white/10 shrink-0">
+                        {s.deliveryPrices ? 'Custom Prices' : 'Using Global Default'}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-2">
+                      <div>
+                        <label className="text-[9px] text-gray-400 font-bold block mb-0.5">On-Road (R)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={draft.onRoad}
+                          onChange={(e) =>
+                            setStorePriceDrafts((prev) => ({
+                              ...prev,
+                              [s.id]: { ...draft, onRoad: e.target.value },
+                            }))
+                          }
+                          className="w-full bg-black/60 border border-white/15 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-[#FACC15]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] text-gray-400 font-bold block mb-0.5">House (R)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={draft.house}
+                          onChange={(e) =>
+                            setStorePriceDrafts((prev) => ({
+                              ...prev,
+                              [s.id]: { ...draft, house: e.target.value },
+                            }))
+                          }
+                          className="w-full bg-black/60 border border-white/15 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-[#FACC15]"
+                        />
+                      </div>
+                      <div>
+                        <label className="text-[9px] text-gray-400 font-bold block mb-0.5">Call Out (R)</label>
+                        <input
+                          type="number"
+                          min="0"
+                          step="0.01"
+                          value={draft.callOut}
+                          onChange={(e) =>
+                            setStorePriceDrafts((prev) => ({
+                              ...prev,
+                              [s.id]: { ...draft, callOut: e.target.value },
+                            }))
+                          }
+                          className="w-full bg-black/60 border border-white/15 rounded-lg px-2 py-1.5 text-xs font-bold text-white focus:outline-none focus:border-[#FACC15]"
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-end gap-2">
+                      <button
+                        type="button"
+                        disabled={savingStoreDeliveryId === s.id}
+                        onClick={async () => {
+                          const nextPrices: DeliveryPricingConfig = {
+                            onRoad: Math.max(0, Number(draft.onRoad) || 0),
+                            house: Math.max(0, Number(draft.house) || 0),
+                            callOut: Math.max(0, Number(draft.callOut) || 0),
+                          };
+                          setSavingStoreDeliveryId(s.id);
+                          await updateStore(s.id, { deliveryPrices: nextPrices });
+                          setSavingStoreDeliveryId(null);
+                          setActionMsg(`Updated 3 delivery prices for ${s.name}.`);
+                          setTimeout(() => setActionMsg(null), 4000);
+                        }}
+                        className="px-3 py-1.5 rounded-lg bg-[#0D47A1] hover:bg-blue-800 text-white font-black text-[10px] transition cursor-pointer disabled:opacity-50"
+                      >
+                        {savingStoreDeliveryId === s.id ? 'Saving...' : 'Save Store Prices'}
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+        )}
 
         {/* Bottom Exit Bar */}
         <div className="pt-3 mt-3 border-t border-white/10 flex items-center justify-between text-xs shrink-0">

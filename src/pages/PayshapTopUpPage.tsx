@@ -7,7 +7,7 @@ import { safeApiFetch, isSafeHttpsPaymentUrl } from '../utils/apiHelper';
 
 export const PayshapTopUpPage: React.FC = () => {
   const { currentWalletBalance, currentUser, topUpWallet, navigateTo } = useApp();
-  const [topUpAmount, setTopUpAmount] = useState<string>('1');
+  const [topUpAmount, setTopUpAmount] = useState<string>('50');
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [payAtResult, setPayAtResult] = useState<{
@@ -29,8 +29,8 @@ export const PayshapTopUpPage: React.FC = () => {
     setError(null);
 
     const amt = parseFloat(topUpAmount);
-    if (isNaN(amt) || amt < 0.01) {
-      setError('Minimum wallet top-up amount via Pay@ Gateway is R0.01');
+    if (isNaN(amt) || amt < 5) {
+      setError('Minimum wallet top-up amount via Pay@ Gateway is R5.00');
       return;
     }
 
@@ -228,7 +228,7 @@ export const PayshapTopUpPage: React.FC = () => {
             Select Top-Up Amount (ZAR)
           </label>
           <div className="grid grid-cols-4 gap-2 mb-2">
-            {[1, 2, 5, 10].map((amt) => (
+            {[50, 100, 200, 500].map((amt) => (
               <button
                 key={amt}
                 type="button"
@@ -248,11 +248,11 @@ export const PayshapTopUpPage: React.FC = () => {
             <span className="absolute left-3.5 top-3 text-xs font-bold text-gray-400">R</span>
             <input
               type="number"
-              min="0.01"
+              min="5"
               step="0.01"
               value={topUpAmount}
               onChange={(e) => setTopUpAmount(e.target.value)}
-              placeholder="1"
+              placeholder="50"
               className="w-full bg-black/60 border border-white/20 rounded-xl pl-8 pr-3 py-2.5 text-xs font-black text-white focus:outline-none focus:border-[#FACC15]"
             />
           </div>
@@ -266,7 +266,7 @@ export const PayshapTopUpPage: React.FC = () => {
 
         <button
           type="submit"
-          disabled={loading || isNaN(parseFloat(topUpAmount)) || parseFloat(topUpAmount) < 0.01}
+          disabled={loading || isNaN(parseFloat(topUpAmount)) || parseFloat(topUpAmount) < 5}
           className="w-full min-h-[44px] bg-[#FACC15] hover:bg-yellow-400 active:scale-98 text-black font-black text-xs py-3 rounded-xl transition shadow-lg flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
         >
           <CreditCard className="w-4 h-4 stroke-[2.5]" />

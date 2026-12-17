@@ -256,6 +256,8 @@ export const CheckoutSuccessPage: React.FC = () => {
         walletAmountToDeduct: p.walletDeduction,
         customItems: Array.isArray(p.items) && p.items.length > 0 ? p.items : [{ id: 'fallback', name: 'Paid Store Order', price: resolvedAmount > 0 ? resolvedAmount : 10, quantity: 1 }],
         checkoutType: p.checkoutType || 'COLLECTION',
+        deliveryType: p.deliveryType,
+        deliveryTypeLabel: p.deliveryTypeLabel,
         deliveryAddress: p.deliveryAddress,
         deliveryPhone: p.deliveryPhone,
         deliveryFee: p.deliveryFee,

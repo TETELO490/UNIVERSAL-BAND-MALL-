@@ -108,9 +108,12 @@ const CustomerSupportModal = lazyWithRetry(() => import('./components/modals/Cus
 const PayAtWebViewModal = lazyWithRetry(() => import('./components/modals/PayAtWebViewModal').then(m => ({ default: m.PayAtWebViewModal })));
 
 const ViewLoadingFallback: React.FC = () => (
-  <div className="min-h-[50vh] flex flex-col items-center justify-center space-y-3 py-16">
-    <div className="w-8 h-8 border-2 border-yellow-400/20 border-t-yellow-400 rounded-full animate-spin" />
-    <span className="text-xs text-gray-400 font-medium tracking-wide">Loading...</span>
+  <div className="min-h-screen bg-[#000000] flex items-center justify-center">
+    <img
+      src="/universal-band-logo.jpg"
+      alt="Universal Band"
+      className="w-40 h-40 object-contain opacity-90"
+    />
   </div>
 );
 
@@ -571,7 +574,7 @@ const AppContent: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen bg-[#0A0A0A] text-white flex flex-col selection:bg-[#FACC15] selection:text-black">
+    <div className="min-h-screen bg-[#000000] text-white flex flex-col selection:bg-[#FACC15] selection:text-black">
       {/* Top Header */}
       <Header />
 
