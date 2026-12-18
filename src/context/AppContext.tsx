@@ -368,7 +368,7 @@ interface AppContextType {
   addNewEvent: (eventData: Omit<EventItem, 'id'>) => Promise<boolean>;
   updateEvent: (eventId: string, updatedData: Partial<EventItem>) => Promise<boolean>;
   deleteEvent: (eventId: string) => Promise<boolean>;
-  addNewStore: (storeData: Omit<Store, 'id'>) => Promise<boolean>;
+  addNewStore: (storeData: Omit<Store, 'id'>) => Promise<{ success: boolean; store?: Store; error?: string }>;
   updateStore: (storeId: string, updatedData: Partial<Store>) => Promise<boolean>;
   deleteStore: (storeId: string) => Promise<boolean>;
   editingStore: Store | null;
@@ -573,7 +573,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // 100% PUBLIC HOMEPAGE - Default route for any visitor without login wall
     return '/';
   });
-  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(null);
+  const [selectedStoreId, setSelectedStoreId] = useState<string | null>(() => {
+    if (typeof window !== 'undefined') {
+      const p = window.location.pathname || '';
+      const m = p.match(/^\/stores?\/([^/?#]+)/i);
+      if (m && m[1]) {
+        try {
+          return decodeURIComponent(m[1]);
+        } catch {
+          return m[1];
+        }
+      }
+    }
+    return null;
+  });
   const [activeStoreTab, setActiveStoreTab] = useState<'Events' | 'Food' | 'Drinks'>('Events');
   const [selectedTicket, setSelectedTicket] = useState<Ticket | null>(null);
   const [selectedBuyingEvent, setSelectedBuyingEvent] = useState<EventItem | null>(null);
@@ -2041,24 +2054,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           setWelcomeMessage(`Welcome ${gProfile.name}!`);
 
           if (userRole === 'Event Organiser' || userRole === 'Promoter') {
-            setCurrentRoute('/');
+            navigateTo('/');
             setActiveModal('promoter-dashboard');
-          } else if (userRole === 'Seller') {
-            setCurrentRoute('/');
-            setActiveModal('store-manager');
+          } else if (userRole === 'Seller' || userRole === 'Vendor') {
+            const ownedStore = await resolveOwnedStoreForAuth(u.uid, gProfile.assignedStoreId);
+            if (ownedStore) {
+              const linkedProfile: UserProfile = {
+                ...gProfile,
+                assignedStoreId: ownedStore.id,
+                assignedStoreName: gProfile.assignedStoreName || ownedStore.name,
+              };
+              setCurrentUser(linkedProfile);
+              try {
+                localStorage.setItem('ub_user_profile', JSON.stringify(linkedProfile));
+              } catch {}
+              setSelectedStoreId(ownedStore.id);
+              setActiveModal(null);
+              navigateTo(`/store/${ownedStore.id}`);
+            } else {
+              navigateTo('/');
+              setActiveModal('store-manager');
+            }
           } else if (userRole === 'Driver') {
             setActiveModal(null);
-            setCurrentRoute('/');
-          } else if (userRole === 'Shop Worker') {
+            navigateTo('/');
+          } else if (
+            userRole === 'Shop Worker' ||
+            userRole === 'Worker' ||
+            userRole === 'Manager' ||
+            userRole === 'Store Manager' ||
+            userRole === 'Staff'
+          ) {
             const targetStoreId = gProfile.assignedStoreId || '';
             setSelectedStoreId(targetStoreId);
             setActiveModal(null);
-            setCurrentRoute(targetStoreId ? `/stores/${targetStoreId}` : '/');
+            navigateTo(targetStoreId ? `/store/${targetStoreId}` : '/');
           } else if (explicitRole === 'Customer') {
             setActiveModal(null);
-            setCurrentRoute('/');
+            navigateTo('/');
           } else {
-            setCurrentRoute('/dashboard');
+            navigateTo('/dashboard');
           }
         }
       })
@@ -2315,7 +2350,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             email: cleanEmail,
             phone: currentUser.phone || '',
             role: currentUser.role || 'Customer',
-            status: 'active',
+            status: currentUser.status || 'active',
+            isApproved: currentUser.isApproved ?? true,
             walletBalance: typeof currentUser.walletBalance === 'number' ? currentUser.walletBalance : 0,
             createdAt: new Date().toISOString(),
             isRegistered: true,
@@ -4358,7 +4394,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const roleLower = (currentUser.role || '').toLowerCase();
     const isAdminUser = isUserVerifiedAdminSession(currentUser);
 
-    if (!isAdminUser && (roleLower === 'promoter' || roleLower === 'event organiser')) {
+    if (!isAdminUser && (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'seller' || roleLower === 'vendor')) {
       const allowedStore = currentUser.assignedStoreId;
       if (allowedStore && eventData.storeId && eventData.storeId !== allowedStore) {
         setEventActionError(
@@ -4571,7 +4607,49 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return true;
   };
 
-  const addNewStore = async (storeData: Omit<Store, 'id'>): Promise<boolean> => {
+  const resolveOwnedStoreForAuth = async (
+    uid: string,
+    preferredStoreId?: string
+  ): Promise<{ id: string; name: string } | null> => {
+    const cleanPreferred = (preferredStoreId || '').trim();
+    if (cleanPreferred) {
+      const localMatch = stores.find((s) => s.id === cleanPreferred);
+      if (localMatch) return { id: localMatch.id, name: localMatch.name };
+      try {
+        const sSnap = await getDoc(doc(db, 'stores', cleanPreferred));
+        if (sSnap.exists()) {
+          const sData = sSnap.data() as any;
+          return { id: cleanPreferred, name: sData?.name || '' };
+        }
+      } catch {}
+    }
+
+    const localOwned = stores.find(
+      (s) => s.ownerId === uid || s.promoterId === uid
+    );
+    if (localOwned) return { id: localOwned.id, name: localOwned.name };
+
+    try {
+      const byOwnerSnap = await getDocs(query(collection(db, 'stores'), where('ownerId', '==', uid)));
+      if (!byOwnerSnap.empty) {
+        const d = byOwnerSnap.docs[0];
+        const data = d.data() as any;
+        return { id: d.id, name: data?.name || '' };
+      }
+      const byPromoterSnap = await getDocs(query(collection(db, 'stores'), where('promoterId', '==', uid)));
+      if (!byPromoterSnap.empty) {
+        const d = byPromoterSnap.docs[0];
+        const data = d.data() as any;
+        return { id: d.id, name: data?.name || '' };
+      }
+    } catch {}
+
+    return null;
+  };
+
+  const addNewStore = async (
+    storeData: Omit<Store, 'id'>
+  ): Promise<{ success: boolean; store?: Store; error?: string }> => {
     const newId = `store-${Date.now()}`;
     const fullStore: Store = {
       id: newId,
@@ -4580,20 +4658,66 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       createdAt: new Date().toISOString(),
     };
 
+    try {
+      await setDoc(doc(db, 'stores', newId), cleanForFirestore(fullStore));
+    } catch (err: any) {
+      console.warn('Firestore save store error:', err);
+      return {
+        success: false,
+        error: err?.message || 'Failed to save store to database. Please try again.',
+      };
+    }
+
     setStores((prev) => {
-      const updated = [fullStore, ...prev];
+      const deduped = prev.filter((s) => s.id !== newId);
+      const updated = [fullStore, ...deduped];
       try {
         localStorage.setItem('ub_local_stores', JSON.stringify(updated));
       } catch (e) {}
       return updated;
     });
 
-    try {
-      await setDoc(doc(db, 'stores', newId), fullStore);
-    } catch (err) {
-      console.warn('Firestore save store error:', err);
+    setSelectedStoreId(newId);
+
+    const roleLower = (currentUser?.role || '').toLowerCase();
+    const isAdminAccount = isUserVerifiedAdminSession(currentUser);
+    if (
+      currentUser?.id &&
+      currentUser.id !== 'guest_user' &&
+      !isAdminAccount &&
+      (roleLower === 'seller' ||
+        roleLower === 'vendor' ||
+        roleLower === 'promoter' ||
+        roleLower === 'event organiser' ||
+        roleLower === 'organizer' ||
+        !currentUser.assignedStoreId)
+    ) {
+      const updatedUser: UserProfile = {
+        ...currentUser,
+        assignedStoreId: newId,
+        assignedStoreName: fullStore.name,
+        shopName: currentUser.shopName || fullStore.name,
+      };
+      setCurrentUser(updatedUser);
+      try {
+        localStorage.setItem('ub_user_profile', JSON.stringify(updatedUser));
+      } catch {}
+      try {
+        await setDoc(
+          doc(db, 'users', currentUser.id),
+          cleanForFirestore({
+            assignedStoreId: newId,
+            assignedStoreName: fullStore.name,
+            shopName: currentUser.shopName || fullStore.name,
+          }),
+          { merge: true }
+        );
+      } catch (uErr) {
+        console.warn('Could not link new store to user profile:', uErr);
+      }
     }
-    return true;
+
+    return { success: true, store: fullStore };
   };
 
   const updateStore = async (storeId: string, updatedData: Partial<Store>): Promise<boolean> => {
@@ -4871,11 +4995,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             email: cleanEmail,
             phone: userDocData?.phone || '',
             role: isEmailAdmin(cleanEmail) ? 'Admin' : (userDocData?.role || 'Customer'),
-            status: 'active',
+            status: userDocData?.status || (userDocData?.role && userDocData.role !== 'Customer' && !isEmailAdmin(cleanEmail) ? 'pending' : 'active'),
+            isApproved: userDocData?.isApproved === true || userDocData?.status === 'approved' || userDocData?.status === 'active' || isEmailAdmin(cleanEmail) || !userDocData?.role || userDocData?.role === 'Customer',
+            assignedStoreId: userDocData?.assignedStoreId || '',
+            assignedStoreName: userDocData?.assignedStoreName || '',
+            organisationName: userDocData?.organisationName || '',
+            shopName: userDocData?.shopName || '',
+            whatToSell: userDocData?.whatToSell || '',
+            vehicleType: userDocData?.vehicleType || '',
+            licensePlate: userDocData?.licensePlate || '',
+            driverLicenseNumber: userDocData?.driverLicenseNumber || '',
             walletBalance: typeof userDocData?.walletBalance === 'number' ? userDocData.walletBalance : 0,
             createdAt: userDocData?.createdAt || new Date().toISOString(),
             isRegistered: true,
-            emailVerified: Boolean(user.emailVerified),
+            emailVerified: Boolean(user.emailVerified || userDocData?.emailVerified),
             customerQrId: autoCustQrId || undefined,
           };
           await setDoc(doc(db, 'users', user.uid), cleanForFirestore(newDoc), { merge: true }).catch(() => {});
@@ -5503,16 +5636,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Route to respective role dashboard after approved login
         if (role === 'Event Organiser' || role === 'Promoter') {
+          navigateTo('/');
           setActiveModal('promoter-dashboard');
-        } else if (role === 'Seller') {
-          setActiveModal('store-manager');
+        } else if (role === 'Seller' || role === 'Vendor') {
+          const ownedStore = await resolveOwnedStoreForAuth(res.user.uid, loggedInUser.assignedStoreId);
+          if (ownedStore) {
+            const linkedUser: UserProfile = {
+              ...loggedInUser,
+              assignedStoreId: ownedStore.id,
+              assignedStoreName: loggedInUser.assignedStoreName || ownedStore.name,
+            };
+            setCurrentUser(linkedUser);
+            try {
+              localStorage.setItem('ub_user_profile', JSON.stringify(linkedUser));
+            } catch {}
+            if (!loggedInUser.assignedStoreId) {
+              setDoc(
+                doc(db, 'users', res.user.uid),
+                cleanForFirestore({
+                  assignedStoreId: ownedStore.id,
+                  assignedStoreName: ownedStore.name,
+                }),
+                { merge: true }
+              ).catch(() => {});
+            }
+            setSelectedStoreId(ownedStore.id);
+            setActiveModal(null);
+            navigateTo(`/store/${ownedStore.id}`);
+          } else {
+            navigateTo('/');
+            setActiveModal('store-manager');
+          }
         } else if (role === 'Driver') {
           setActiveModal(null);
-          setCurrentRoute('/');
-        } else if (role === 'Shop Worker' && loggedInUser.assignedStoreId) {
-          setCurrentRoute(`/stores/${loggedInUser.assignedStoreId}`);
+          navigateTo('/');
+        } else if (
+          (role === 'Shop Worker' ||
+            role === 'Worker' ||
+            role === 'Manager' ||
+            role === 'Store Manager' ||
+            role === 'Staff') &&
+          loggedInUser.assignedStoreId
+        ) {
+          setSelectedStoreId(loggedInUser.assignedStoreId);
+          setActiveModal(null);
+          navigateTo(`/store/${loggedInUser.assignedStoreId}`);
         } else {
-          setCurrentRoute('/');
+          setActiveModal(null);
+          navigateTo('/');
         }
 
         return { success: true };
@@ -5584,11 +5755,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPendingSecurityAuth(null);
     handleSetPendingVerification(null);
     setWelcomeMessage(`Welcome back, ${user.name}!`);
-    if (user.role === 'Promoter' && user.assignedStoreId) {
+    if (user.role === 'Event Organiser' || user.role === 'Promoter') {
+      if (user.assignedStoreId) {
+        setSelectedStoreId(user.assignedStoreId);
+        setActiveModal(null);
+        navigateTo(`/store/${user.assignedStoreId}`);
+      } else {
+        navigateTo('/');
+        setActiveModal('promoter-dashboard');
+      }
+    } else if ((user.role === 'Seller' || user.role === 'Vendor') && user.assignedStoreId) {
       setSelectedStoreId(user.assignedStoreId);
+      setActiveModal(null);
+      navigateTo(`/store/${user.assignedStoreId}`);
+    } else if (user.role === 'Seller' || user.role === 'Vendor') {
+      navigateTo('/');
+      setActiveModal('store-manager');
+    } else if (
+      (user.role === 'Shop Worker' ||
+        user.role === 'Worker' ||
+        user.role === 'Manager' ||
+        user.role === 'Store Manager' ||
+        user.role === 'Staff') &&
+      user.assignedStoreId
+    ) {
+      setSelectedStoreId(user.assignedStoreId);
+      setActiveModal(null);
       navigateTo(`/store/${user.assignedStoreId}`);
     } else {
-      setCurrentRoute('/');
+      setActiveModal(null);
+      navigateTo('/');
     }
   };
 
@@ -5962,24 +6158,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
         // Navigate straight to the home screen for the selected role
         if (userRole === 'Event Organiser' || userRole === 'Promoter') {
-          setCurrentRoute('/');
+          navigateTo('/');
           setActiveModal('promoter-dashboard');
-        } else if (userRole === 'Seller') {
-          setCurrentRoute('/');
-          setActiveModal('store-manager');
+        } else if (userRole === 'Seller' || userRole === 'Vendor') {
+          const ownedStore = await resolveOwnedStoreForAuth(u.uid, gProfile.assignedStoreId);
+          if (ownedStore) {
+            const linkedProfile: UserProfile = {
+              ...gProfile,
+              assignedStoreId: ownedStore.id,
+              assignedStoreName: gProfile.assignedStoreName || ownedStore.name,
+            };
+            setCurrentUser(linkedProfile);
+            try {
+              localStorage.setItem('ub_user_profile', JSON.stringify(linkedProfile));
+            } catch {}
+            setSelectedStoreId(ownedStore.id);
+            setActiveModal(null);
+            navigateTo(`/store/${ownedStore.id}`);
+          } else {
+            navigateTo('/');
+            setActiveModal('store-manager');
+          }
         } else if (userRole === 'Driver') {
           setActiveModal(null);
-          setCurrentRoute('/');
-        } else if (userRole === 'Shop Worker') {
+          navigateTo('/');
+        } else if (
+          userRole === 'Shop Worker' ||
+          userRole === 'Worker' ||
+          userRole === 'Manager' ||
+          userRole === 'Store Manager' ||
+          userRole === 'Staff'
+        ) {
           const workerStoreId = resolvedAssignedStoreId || '';
           setSelectedStoreId(workerStoreId);
           setActiveModal(null);
-          setCurrentRoute(workerStoreId ? `/stores/${workerStoreId}` : '/');
+          navigateTo(workerStoreId ? `/store/${workerStoreId}` : '/');
         } else if (options?.role === 'Customer') {
           setActiveModal(null);
-          setCurrentRoute('/');
+          navigateTo('/');
         } else {
-          setCurrentRoute('/dashboard');
+          navigateTo('/dashboard');
         }
 
         return { success: true };
@@ -6348,14 +6566,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       roleLower === 'promoter' ||
       roleLower === 'event organiser' ||
       roleLower === 'organizer' ||
-      roleLower === 'owner';
+      roleLower === 'seller' ||
+      roleLower === 'vendor' ||
+      roleLower === 'owner' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager';
 
     if (!isOrganizerOrAdmin) {
-      setWelcomeMessage('Action Restricted: Only Admin or Organizer can add menu items.');
+      setWelcomeMessage('Action Restricted: Only Admin, Store Vendor, Manager, or Organizer can add menu items.');
       return false;
     }
 
-    if (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer') {
+    if (
+      roleLower === 'promoter' ||
+      roleLower === 'event organiser' ||
+      roleLower === 'organizer' ||
+      roleLower === 'seller' ||
+      roleLower === 'vendor' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager'
+    ) {
       const allowedStore = currentUser.assignedStoreId;
       if (allowedStore && itemData.storeId && itemData.storeId !== allowedStore) {
         setWelcomeMessage(
@@ -7545,6 +7775,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ((roleLower === 'promoter' ||
         roleLower === 'event organiser' ||
         roleLower === 'organizer' ||
+        roleLower === 'seller' ||
+        roleLower === 'vendor' ||
         roleLower === 'store manager' ||
         roleLower === 'manager') &&
         (currentUser?.assignedStoreId === storeId || `org_${currentUser?.id}` === storeId)) ||
@@ -7653,10 +7885,32 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: false, error: 'Staff password (minimum 6 characters) is required.' };
       }
 
-      const workerId = `worker_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      const fallbackWorkerId = `worker_${Date.now()}_${Math.floor(Math.random() * 1000)}`;
+      let canonicalId = fallbackWorkerId;
+
+      try {
+        const secondaryClient = createSecondaryAuthClient();
+        const authRes = await createUserWithEmailAndPassword(secondaryClient, cleanEmail, pass);
+        if (authRes?.user?.uid) {
+          canonicalId = authRes.user.uid;
+        }
+        await signOut(secondaryClient);
+      } catch (authErr: any) {
+        if (authErr?.code === 'auth/email-already-in-use') {
+          try {
+            const existingSnap = await getDocs(query(collection(db, 'users'), where('email', '==', cleanEmail)));
+            if (!existingSnap.empty) {
+              const matchedDoc = existingSnap.docs[0];
+              canonicalId = matchedDoc.id;
+            }
+          } catch {}
+        } else {
+          console.warn('Secondary auth worker creation notice:', authErr);
+        }
+      }
 
       const newWorker: StoreWorker = {
-        id: workerId,
+        id: canonicalId,
         storeId: data.storeId,
         storeName: data.storeName,
         name: cleanName,
@@ -7669,13 +7923,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       const workerProfile: UserProfile = {
-        id: workerId,
+        id: canonicalId,
         name: cleanName,
         fullName: cleanName,
         email: cleanEmail,
         phone: cleanPhone,
         role: assignedRole,
         status: 'active',
+        isApproved: true,
         assignedStoreId: data.storeId,
         assignedStoreName: data.storeName,
         walletBalance: 0,
@@ -7685,18 +7940,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       };
 
       try {
-        const secondaryClient = createSecondaryAuthClient();
-        await createUserWithEmailAndPassword(secondaryClient, cleanEmail, pass);
-        await signOut(secondaryClient);
-      } catch (authErr: any) {
-        if (authErr?.code !== 'auth/email-already-in-use') {
-          console.warn('Secondary auth worker creation notice:', authErr);
-        }
-      }
-
-      try {
-        await setDoc(doc(db, 'users', workerId), cleanForFirestore(workerProfile), { merge: true });
-        await setDoc(doc(db, 'store_workers', workerId), cleanForFirestore(newWorker), { merge: true });
+        await setDoc(doc(db, 'users', canonicalId), cleanForFirestore(workerProfile), { merge: true });
+        await setDoc(doc(db, 'store_workers', canonicalId), cleanForFirestore(newWorker), { merge: true });
       } catch (e) {
         console.warn('Firestore store_workers save notice:', e);
       }
@@ -7704,16 +7949,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       try {
         const rawUsers = localStorage.getItem('ub_registered_users');
         const list = rawUsers ? JSON.parse(rawUsers) : [];
-        list.push({ ...workerProfile });
-        localStorage.setItem('ub_registered_users', JSON.stringify(list));
+        const filtered = Array.isArray(list) ? list.filter((u: any) => u?.id !== canonicalId && u?.email !== cleanEmail) : [];
+        filtered.push({ ...workerProfile });
+        localStorage.setItem('ub_registered_users', JSON.stringify(filtered));
       } catch (e) {}
 
-      setStoreWorkers((prev) => [newWorker, ...prev.filter((w) => w.id !== workerId)]);
+      setStoreWorkers((prev) => [newWorker, ...prev.filter((w) => w.id !== canonicalId)]);
       try {
         const existing = JSON.parse(localStorage.getItem('ub_store_workers') || '[]');
         localStorage.setItem(
           'ub_store_workers',
-          JSON.stringify([newWorker, ...existing.filter((w: any) => w.id !== workerId)])
+          JSON.stringify([newWorker, ...existing.filter((w: any) => w.id !== canonicalId)])
         );
       } catch (e) {}
 

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { db, doc, setDoc } from '../../supabase';
 import { MallOrder } from '../../types';
 import { resolveDeliveryFee, getDeliveryOptionLabel } from '../../utils/mallFees';
 import { normalizePhoneDigits } from '../../utils/customerQr';
@@ -39,6 +40,7 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
 }) => {
   const {
     currentUser,
+    setCurrentUser,
     currentWalletBalance,
     stores,
     mallOrders,
@@ -62,6 +64,46 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
     (currentUser as any)?.licensePlate || ''
   );
   const [isEditingProfile, setIsEditingProfile] = useState<boolean>(false);
+
+  useEffect(() => {
+    setDriverName(currentUser?.name || currentUser?.fullName || '');
+    setDriverPhone(currentUser?.phone || '');
+    setDriverPlate((currentUser as any)?.licensePlate || '');
+  }, [currentUser?.id, currentUser?.name, currentUser?.fullName, currentUser?.phone, (currentUser as any)?.licensePlate]);
+
+  const handleSaveDriverProfile = async () => {
+    const cleanName = driverName.trim();
+    const cleanPhone = driverPhone.trim();
+    const cleanPlate = driverPlate.trim();
+    setIsEditingProfile(false);
+    if (!currentDriverId) return;
+
+    const updatedUser = {
+      ...currentUser,
+      ...(cleanName ? { name: cleanName, fullName: cleanName } : {}),
+      ...(cleanPhone ? { phone: cleanPhone } : {}),
+      licensePlate: cleanPlate,
+    };
+    setCurrentUser(updatedUser);
+    try {
+      localStorage.setItem('ub_user_profile', JSON.stringify(updatedUser));
+    } catch {}
+    try {
+      await setDoc(
+        doc(db, 'users', currentDriverId),
+        {
+          ...(cleanName ? { name: cleanName, fullName: cleanName } : {}),
+          ...(cleanPhone ? { phone: cleanPhone } : {}),
+          licensePlate: cleanPlate,
+        },
+        { merge: true }
+      );
+    } catch {}
+    setActionNotice({
+      success: true,
+      message: 'Driver & vehicle profile updated.',
+    });
+  };
 
   // Scanner & completion state
   const [showScanner, setShowScanner] = useState<boolean>(false);
@@ -341,7 +383,13 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
           <div className="flex items-center gap-1.5">
             <button
               type="button"
-              onClick={() => setIsEditingProfile((prev) => !prev)}
+              onClick={() => {
+                if (isEditingProfile) {
+                  void handleSaveDriverProfile();
+                } else {
+                  setIsEditingProfile(true);
+                }
+              }}
               className="text-[10px] bg-white/10 hover:bg-white/20 text-blue-100 font-bold px-2 py-1 rounded-lg transition cursor-pointer"
             >
               {isEditingProfile ? 'Done' : 'Vehicle'}
@@ -374,8 +422,8 @@ export const DriverDashboardModal: React.FC<DriverDashboardModalProps> = ({
               <span>Driver & Vehicle Profile (Seen by Vendors & Customers)</span>
               <button
                 type="button"
-                onClick={() => setIsEditingProfile(false)}
-                className="text-[#0D47A1] font-bold underline"
+                onClick={() => void handleSaveDriverProfile()}
+                className="text-[#0D47A1] font-bold underline cursor-pointer"
               >
                 Save
               </button>

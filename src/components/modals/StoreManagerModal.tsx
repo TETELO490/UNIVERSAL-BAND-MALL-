@@ -48,6 +48,10 @@ export const StoreManagerModal: React.FC = () => {
     updateStore,
     deleteStore,
     deliveryPricing,
+    currentRoute,
+    navigateTo,
+    setSelectedStoreId,
+    setWelcomeMessage,
   } = useApp();
 
   const isUserLoggedIn = Boolean(
@@ -66,7 +70,11 @@ export const StoreManagerModal: React.FC = () => {
       isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
       isAuthorizedAdminEmail(currentUser?.email)
   );
-  const isPromoter = isUserLoggedIn && currentUser?.role === 'Promoter';
+  const roleLower = (currentUser?.role || '').toLowerCase();
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
+  const isPromoter =
+    isUserLoggedIn &&
+    (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
 
   const isVisible = activeModal === 'store-manager' || activeModal === 'add-store';
 
@@ -96,6 +104,7 @@ export const StoreManagerModal: React.FC = () => {
   const [confirmDelete, setConfirmDelete] = useState<boolean>(false);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const formRef = useRef<HTMLFormElement>(null);
 
   // Vendor Location Grabber GPS state (null until real GPS or map click sets it — never fake Polokwane)
   const [vendorLat, setVendorLat] = useState<number | null>(null);
@@ -161,10 +170,10 @@ export const StoreManagerModal: React.FC = () => {
           : String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut)
       );
     } else {
-      setName('');
+      setName(currentUser?.shopName || '');
       setCategory(CATEGORIES[0]);
       setLocation('');
-      setDescription('');
+      setDescription(currentUser?.whatToSell ? `Selling ${currentUser.whatToSell}` : '');
       setOnRoadPrice(String(deliveryPricing?.onRoad ?? DEFAULT_DELIVERY_PRICING.onRoad));
       setHousePrice(String(deliveryPricing?.house ?? DEFAULT_DELIVERY_PRICING.house));
       setCallOutPrice(String(deliveryPricing?.callOut ?? DEFAULT_DELIVERY_PRICING.callOut));
@@ -459,10 +468,20 @@ export const StoreManagerModal: React.FC = () => {
     }
   };
 
+  const showFormError = (msg: string) => {
+    setErrorMessage(msg);
+    if (formRef.current) {
+      formRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
+
   const handleClose = () => {
     setActiveModal(null);
     setEditingStore(null);
     setConfirmDelete(false);
+    if (currentRoute === '/login' || currentRoute === '/register' || currentRoute === '/signin' || currentRoute === '/signup') {
+      navigateTo('/');
+    }
   };
 
   // Save Store to Firestore & State & Local Storage
@@ -470,18 +489,18 @@ export const StoreManagerModal: React.FC = () => {
     e.preventDefault();
 
     if (!name.trim()) {
-      setErrorMessage('Please enter a Store Name');
+      showFormError('Please enter a Store Name');
       return;
     }
 
     // Strict validation: Require user to upload an image
     if (!imagePreview && !uploadedImage) {
-      setErrorMessage('Please upload an image from your gallery/camera before saving');
+      showFormError('Please upload a store photo from your gallery or camera before saving.');
       return;
     }
 
     if (!shopGpsLocked || !isValidCoordinatePair(vendorLat, vendorLng)) {
-      setErrorMessage('Please tap "Use My Current Location" or tap the exact shop spot on the map so drivers know where the shop is.');
+      showFormError('Please tap "Use My Location" or tap your exact shop spot on the map so drivers know where your store is.');
       return;
     }
 
@@ -502,6 +521,9 @@ export const StoreManagerModal: React.FC = () => {
     };
 
     try {
+      let createdStoreId: string | null = null;
+      let createdStoreName = name.trim();
+
       if (editingStore) {
         await updateStore(editingStore.id, {
           name: name.trim(),
@@ -516,7 +538,7 @@ export const StoreManagerModal: React.FC = () => {
           deliveryPrices: parsedDeliveryPrices,
         });
       } else {
-        await addNewStore({
+        const res = await addNewStore({
           name: name.trim(),
           category,
           location: location.trim() || 'Central Venue',
@@ -528,19 +550,42 @@ export const StoreManagerModal: React.FC = () => {
           googleMapsUrl,
           deliveryPrices: parsedDeliveryPrices,
         });
+        if (!res.success || !res.store) {
+          showFormError(res.error || 'Could not save store to database. Please try again.');
+          return;
+        }
+        createdStoreId = res.store.id;
+        createdStoreName = res.store.name;
       }
 
-      confetti({
-        particleCount: 50,
-        spread: 60,
-        origin: { y: 0.6 },
-        colors: ['#FACC15', '#22C55E', '#3B82F6', '#EF4444'],
-      });
+      try {
+        confetti({
+          particleCount: 50,
+          spread: 60,
+          origin: { y: 0.6 },
+          colors: ['#FACC15', '#22C55E', '#3B82F6', '#EF4444'],
+        });
+      } catch {}
 
-      handleClose();
+      setActiveModal(null);
+      setEditingStore(null);
+      setConfirmDelete(false);
+
+      if (createdStoreId) {
+        setSelectedStoreId(createdStoreId);
+        setWelcomeMessage(`"${createdStoreName}" is registered! Add your products and start selling.`);
+        navigateTo(`/store/${createdStoreId}`);
+      } else if (
+        currentRoute === '/login' ||
+        currentRoute === '/register' ||
+        currentRoute === '/signin' ||
+        currentRoute === '/signup'
+      ) {
+        navigateTo('/');
+      }
     } catch (err: any) {
       console.error('Error saving store:', err);
-      setErrorMessage(err?.message || 'Error saving store to database');
+      showFormError(err?.message || 'Error saving store to database');
     } finally {
       setIsSaving(false);
     }
@@ -572,11 +617,13 @@ export const StoreManagerModal: React.FC = () => {
             </div>
             <div>
               <h2 className="text-base font-black text-white leading-tight">
-                {editingStore ? 'Edit Store' : 'Add Store'}
+                {editingStore ? 'Edit Store' : isSeller ? 'Register Your Store' : 'Add Store'}
               </h2>
               <p className="text-[11px] text-gray-400">
                 {editingStore
-                  ? 'Update venue details or upload a new photo'
+                  ? 'Update store details or upload a new photo'
+                  : isSeller
+                  ? 'Upload your store photo and pin your location to open your store'
                   : 'Upload your venue photo from your phone or desktop'}
               </p>
             </div>
@@ -593,7 +640,7 @@ export const StoreManagerModal: React.FC = () => {
         </div>
 
         {/* Modal Body / Form */}
-        <form onSubmit={handleSave} className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs flex-1">
+        <form ref={formRef} onSubmit={handleSave} className="p-4 sm:p-5 overflow-y-auto space-y-4 text-xs flex-1">
           {/* Error Banner */}
           {errorMessage && (
             <div className="p-3 rounded-xl bg-red-950/70 border border-red-500/40 text-red-200 flex items-center gap-2 text-xs">
@@ -947,7 +994,7 @@ export const StoreManagerModal: React.FC = () => {
             </button>
             <button
               type="submit"
-              disabled={isSaving || isUploading || (!imagePreview && !uploadedImage)}
+              disabled={isSaving || isUploading}
               className="px-5 py-2.5 rounded-xl bg-[#FACC15] hover:bg-yellow-400 active:scale-95 text-black font-extrabold text-xs transition flex items-center gap-2 shadow-lg shadow-yellow-400/20 cursor-pointer disabled:opacity-50"
             >
               {isSaving ? (

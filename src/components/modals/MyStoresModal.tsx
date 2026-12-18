@@ -50,7 +50,19 @@ export const MyStoresModal: React.FC = () => {
       isAuthorizedAdminEmail(firebaseUser.email || undefined) &&
       isAuthorizedAdminEmail(currentUser.email)
   );
-  const isPromoter = isUserLoggedIn && currentUser.role === 'Promoter';
+  const roleLower = (currentUser.role || '').toLowerCase();
+  const isPromoter =
+    isUserLoggedIn &&
+    (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
+  const isWorkerOrManager =
+    isUserLoggedIn &&
+    (roleLower === 'shop worker' ||
+      roleLower === 'worker' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager' ||
+      roleLower === 'staff');
+  const isVenueOwner = isPromoter || isSeller || isWorkerOrManager;
 
   const [searchQuery, setSearchQuery] = useState('');
   const [showAddForm, setShowAddForm] = useState(false);
@@ -82,15 +94,16 @@ export const MyStoresModal: React.FC = () => {
 
   // STRICT ACCESS RULE:
   // Admin: Sees ALL stores across the platform
-  // Promoter: Sees ONLY the store owned / assigned to this promoter
+  // Promoter / Seller / Worker: Sees ONLY the store(s) owned / assigned to them
   const promoterStoreId = currentUser.assignedStoreId || '';
   const accessibleStores = isAdmin
     ? stores
-    : isPromoter
+    : isVenueOwner
     ? stores.filter(
         (store) =>
           store.id === promoterStoreId ||
           (store as any).ownerId === currentUser.id ||
+          (store as any).promoterId === currentUser.id ||
           (store as any).promoterEmail?.toLowerCase() === currentUser.email?.toLowerCase()
       )
     : [];
@@ -110,7 +123,8 @@ export const MyStoresModal: React.FC = () => {
     e.preventDefault();
     if (!name.trim()) return;
     setLoading(true);
-    await addNewStore({
+    setErrorMsg(null);
+    const res = await addNewStore({
       name: name.trim(),
       location: location.trim() || 'South Africa',
       imageUrl:
@@ -119,10 +133,16 @@ export const MyStoresModal: React.FC = () => {
       description: `Official Universal Band Cashless Venue at ${location}.`,
     });
     setLoading(false);
+    if (!res.success || !res.store) {
+      setErrorMsg(res.error || 'Could not create store. Please try again.');
+      return;
+    }
     setShowAddForm(false);
     setName('');
     setLocation('');
     setImageUrl('');
+    setActiveModal(null);
+    navigateTo(`/store/${res.store.id}`);
   };
 
   const handleDeleteStore = async (storeId: string) => {
@@ -159,7 +179,7 @@ export const MyStoresModal: React.FC = () => {
           </div>
           <div>
             <h2 className="text-base font-black text-white tracking-tight flex items-center gap-1.5">
-              <span>{isAdmin ? 'All Stores & Venues' : 'My Assigned Store'}</span>
+              <span>{isAdmin ? 'All Stores & Venues' : isSeller ? 'My Store' : 'My Assigned Store'}</span>
               {isAdmin && (
                 <span className="text-[10px] font-bold bg-[#FACC15]/20 text-[#FACC15] px-2 py-0.5 rounded-full border border-[#FACC15]/30">
                   Admin Access
@@ -169,7 +189,9 @@ export const MyStoresModal: React.FC = () => {
             <p className="text-[11px] text-gray-400">
               {isAdmin
                 ? `Admin Root Access: Viewing all ${stores.length} partner stores`
-                : `Promoter Access: Scoped strictly to your assigned venue`}
+                : isSeller
+                ? 'Store Vendor Access: Manage your shop, products & orders'
+                : 'Promoter Access: Scoped strictly to your assigned venue'}
             </p>
           </div>
         </div>
@@ -283,10 +305,14 @@ export const MyStoresModal: React.FC = () => {
             {filteredStores.length === 0 ? (
               <div className="text-center py-8 bg-black/40 rounded-2xl border border-white/5 p-4">
                 <StoreIcon className="w-8 h-8 text-gray-500 mx-auto mb-2" />
-                <p className="text-xs text-gray-300 font-bold">No stores accessible</p>
+                <p className="text-xs text-gray-300 font-bold">
+                  {isSeller ? 'No store registered yet' : 'No stores accessible'}
+                </p>
                 <p className="text-[11px] text-gray-500 mt-0.5">
                   {isAdmin
                     ? 'Click below to add a new venue.'
+                    : isSeller
+                    ? 'Tap "Register Your Store" below to open your store.'
                     : 'You have not been assigned to a venue yet. Contact admin.'}
                 </p>
               </div>
@@ -400,8 +426,8 @@ export const MyStoresModal: React.FC = () => {
           </div>
         )}
 
-        {/* Bottom Actions: Add Store Button (Admin Only) */}
-        {!showAddForm && isAdmin && (
+        {/* Bottom Actions: Add/Register Store Button */}
+        {!showAddForm && (isAdmin || (isSeller && accessibleStores.length === 0)) && (
           <div className="pt-3 mt-3 border-t border-white/10 flex items-center gap-2">
             <button
               type="button"
@@ -412,7 +438,7 @@ export const MyStoresModal: React.FC = () => {
               className="flex-1 bg-[#FACC15] hover:bg-yellow-400 text-black font-black py-2.5 rounded-2xl text-xs flex items-center justify-center gap-1.5 transition active:scale-95 cursor-pointer shadow-md shadow-yellow-400/15"
             >
               <Plus className="w-4 h-4 stroke-[3]" />
-              <span>Add New Store / Venue</span>
+              <span>{isSeller ? 'Register Your Store' : 'Add New Store / Venue'}</span>
             </button>
           </div>
         )}

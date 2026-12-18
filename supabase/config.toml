@@ -9,3 +9,6 @@ verify_jwt = false
 [functions.payat-api]
 verify_jwt = false
 
+[functions.super-responder]
+verify_jwt = false
+

@@ -2,6 +2,7 @@ import { createClient } from "npm:@supabase/supabase-js@2";
 
 const SUPABASE_PROJECT_ORIGIN = "https://oezdxdrzlthjjsxpcrrc.supabase.co";
 const PROJECT_WEBHOOK_URLS = [
+  `${SUPABASE_PROJECT_ORIGIN}/functions/v1/super-responder`,
   `${SUPABASE_PROJECT_ORIGIN}/functions/v1/payat-webhook`,
   `${SUPABASE_PROJECT_ORIGIN}/functions/v1/pay-notification`,
   `${SUPABASE_PROJECT_ORIGIN}/functions/v1/clever-api`,
@@ -50,6 +51,23 @@ async function computeHmacSha256Hex(
 }
 
 function buildCandidateUris(req: Request): string[] {
+  const candidates = new Set<string>();
+  const addWithSlashVariants = (rawUrl: string) => {
+    const trimmed = String(rawUrl || "").trim();
+    if (!trimmed) return;
+    candidates.add(trimmed);
+    try {
+      const u = new URL(trimmed);
+      if (u.pathname.length > 1 && u.pathname.endsWith("/")) {
+        candidates.add(`${u.origin}${u.pathname.slice(0, -1)}${u.search}`);
+      } else if (u.pathname.length > 1 && !u.pathname.endsWith("/")) {
+        candidates.add(`${u.origin}${u.pathname}/${u.search}`);
+      }
+    } catch {}
+  };
+
+  addWithSlashVariants(req.url);
+
   const parsedUrl = new URL(req.url);
   const search = parsedUrl.search || "";
   const rawPathname = parsedUrl.pathname || "/";
@@ -57,36 +75,115 @@ function buildCandidateUris(req: Request): string[] {
     ? rawPathname
     : `/functions/v1${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}`;
 
-  const forwardedHost = (
-    req.headers.get("x-forwarded-host") ||
-    req.headers.get("host") ||
-    ""
-  )
-    .split(",")[0]
-    .trim();
+  const firstHeader = (name: string): string =>
+    (req.headers.get(name) || "").split(",")[0].trim();
 
-  const candidates = new Set<string>();
+  const protos = new Set<string>(["https"]);
+  const hosts = new Set<string>();
+  const paths = new Set<string>([
+    `${rawPathname}${search}`,
+    `${normalizedFunctionsPath}${search}`,
+  ]);
+
+  const forwardedHeader = firstHeader("forwarded");
+  if (forwardedHeader) {
+    for (const part of forwardedHeader.split(";")) {
+      const eqIdx = part.indexOf("=");
+      if (eqIdx <= 0) continue;
+      const k = part.slice(0, eqIdx).trim().toLowerCase();
+      const v = part.slice(eqIdx + 1).trim().replace(/^"|"$/g, "");
+      if (k === "proto" && (v === "http" || v === "https")) protos.add(v);
+      if (k === "host" && v) hosts.add(v);
+    }
+  }
+
+  for (const pHeader of [
+    firstHeader("x-forwarded-proto").toLowerCase(),
+    firstHeader("x-forwarded-scheme").toLowerCase(),
+    firstHeader("x-url-scheme").toLowerCase(),
+    parsedUrl.protocol.replace(":", "").toLowerCase(),
+  ]) {
+    if (pHeader === "http" || pHeader === "https") protos.add(pHeader);
+  }
+
+  const cfVisitor = (req.headers.get("cf-visitor") || "").trim();
+  if (cfVisitor) {
+    try {
+      const parsedCf = JSON.parse(cfVisitor);
+      if (parsedCf?.scheme === "http" || parsedCf?.scheme === "https") {
+        protos.add(parsedCf.scheme);
+      }
+    } catch {}
+  }
+
+  const xfPort = firstHeader("x-forwarded-port");
+  for (const h of [
+    firstHeader("x-forwarded-host"),
+    firstHeader("x-original-host"),
+    firstHeader("x-host"),
+    firstHeader("host"),
+    parsedUrl.host,
+  ]) {
+    if (!h) continue;
+    hosts.add(h);
+    if (xfPort && !h.includes(":")) {
+      hosts.add(`${h}:${xfPort}`);
+    }
+  }
+
+  const xfPrefix = firstHeader("x-forwarded-prefix").replace(/\/+$/, "");
+  const headerPathValues = [
+    firstHeader("x-original-url"),
+    firstHeader("x-rewrite-url"),
+    firstHeader("x-forwarded-uri"),
+    firstHeader("x-envoy-original-path"),
+    firstHeader("x-forwarded-path"),
+    xfPrefix ? `${xfPrefix}${rawPathname.startsWith("/") ? rawPathname : `/${rawPathname}`}${search}` : "",
+  ];
+
+  for (const hp of headerPathValues) {
+    if (!hp) continue;
+    if (/^https?:\/\//i.test(hp)) {
+      addWithSlashVariants(hp);
+      try {
+        const u = new URL(hp);
+        paths.add(`${u.pathname}${u.search}`);
+      } catch {}
+    } else {
+      const np = hp.startsWith("/") ? hp : `/${hp}`;
+      paths.add(np);
+      if (!np.includes("?") && search) {
+        paths.add(`${np}${search}`);
+      }
+      if (!np.startsWith("/functions/v1")) {
+        paths.add(`/functions/v1${np}`);
+      }
+    }
+  }
+
+  for (const proto of protos) {
+    for (const host of hosts) {
+      for (const path of paths) {
+        addWithSlashVariants(`${proto}://${host}${path}`);
+      }
+    }
+  }
+
+  for (const path of paths) {
+    addWithSlashVariants(`${SUPABASE_PROJECT_ORIGIN}${path}`);
+  }
+
+  for (const base of PROJECT_WEBHOOK_URLS) {
+    addWithSlashVariants(`${base}${search}`);
+  }
 
   const configuredPublicUrl = (
     Deno.env.get("PAYAT_PUBLIC_WEBHOOK_URL") || ""
   ).trim();
   if (configuredPublicUrl) {
-    candidates.add(`${configuredPublicUrl.replace(/\/+$/, "")}${search}`);
+    addWithSlashVariants(`${configuredPublicUrl.replace(/\/+$/, "")}${search}`);
   }
 
-  // Reconstruct public /functions/v1/<slug> dynamically for any deployed function name
-  candidates.add(`${SUPABASE_PROJECT_ORIGIN}${normalizedFunctionsPath}${search}`);
-
-  for (const base of PROJECT_WEBHOOK_URLS) {
-    candidates.add(`${base}${search}`);
-  }
-
-  if (forwardedHost) {
-    candidates.add(`https://${forwardedHost}${normalizedFunctionsPath}${search}`);
-    candidates.add(`https://${forwardedHost}${rawPathname}${search}`);
-  }
-
-  candidates.add(req.url);
   return Array.from(candidates);
 }
 
@@ -250,6 +347,7 @@ Deno.serve(async (req: Request) => {
   const orderRefCandidates = Array.from(
     new Set([metaOrderId, merchantReference, paymentKey].filter(Boolean))
   );
+  const matchedOrderMap = new Map<string, any>();
 
   for (const ref of orderRefCandidates) {
     const { data: orderRow } = await supabase
@@ -257,40 +355,63 @@ Deno.serve(async (req: Request) => {
       .select("*")
       .eq("id", ref)
       .maybeSingle();
+    if (orderRow) matchedOrderMap.set(orderRow.id, orderRow);
+  }
 
-    if (orderRow) {
-      if (orderRow.data && typeof orderRow.data === "object") {
-        const curStatus = String(
-          orderRow.data.paymentStatus || orderRow.data.status || "pending"
-        ).toLowerCase();
-        if (curStatus === "paid" && isSuccess) continue;
+  if (matchedOrderMap.size === 0 && paymentKey) {
+    const { data: byOrderPayKey } = await supabase
+      .from("orders")
+      .select("*")
+      .filter("data->>payatPaymentKey", "eq", paymentKey)
+      .limit(3);
+    for (const row of byOrderPayKey || []) {
+      matchedOrderMap.set(row.id, row);
+    }
+  }
 
-        const nextData = {
-          ...orderRow.data,
-          status: targetOrderStatus,
-          paymentStatus: isSuccess ? "paid" : targetTicketPaymentStatus,
-          payatPaymentKey: paymentKey || orderRow.data.payatPaymentKey,
-          payatTransactionId: transactionId || orderRow.data.payatTransactionId,
-          payatMerchantReference:
-            merchantReference || orderRow.data.payatMerchantReference,
-          paidAt: isSuccess ? completedAt : orderRow.data.paidAt,
-          updatedAt: nowIso,
-        };
-        const { error: updErr } = await supabase
-          .from("orders")
-          .update({ data: nextData, updated_at: nowIso })
-          .eq("id", orderRow.id);
-        if (!updErr) updatedOrders++;
-      } else {
-        const curStatus = String(orderRow.status || "pending").toLowerCase();
-        if (curStatus === "paid" && isSuccess) continue;
+  if (matchedOrderMap.size === 0 && merchantReference) {
+    const { data: byOrderNum } = await supabase
+      .from("orders")
+      .select("*")
+      .filter("data->>orderNumber", "eq", merchantReference)
+      .limit(3);
+    for (const row of byOrderNum || []) {
+      matchedOrderMap.set(row.id, row);
+    }
+  }
 
-        const { error: updErr } = await supabase
-          .from("orders")
-          .update({ status: targetOrderStatus, updated_at: nowIso })
-          .eq("id", orderRow.id);
-        if (!updErr) updatedOrders++;
-      }
+  for (const orderRow of matchedOrderMap.values()) {
+    if (orderRow.data && typeof orderRow.data === "object") {
+      const curStatus = String(
+        orderRow.data.paymentStatus || orderRow.data.status || "pending"
+      ).toLowerCase();
+      if (curStatus === "paid" && isSuccess) continue;
+
+      const nextData = {
+        ...orderRow.data,
+        status: targetOrderStatus,
+        paymentStatus: isSuccess ? "paid" : targetTicketPaymentStatus,
+        payatPaymentKey: paymentKey || orderRow.data.payatPaymentKey,
+        payatTransactionId: transactionId || orderRow.data.payatTransactionId,
+        payatMerchantReference:
+          merchantReference || orderRow.data.payatMerchantReference,
+        paidAt: isSuccess ? completedAt : orderRow.data.paidAt,
+        updatedAt: nowIso,
+      };
+      const { error: updErr } = await supabase
+        .from("orders")
+        .update({ data: nextData, updated_at: nowIso })
+        .eq("id", orderRow.id);
+      if (!updErr) updatedOrders++;
+    } else {
+      const curStatus = String(orderRow.status || "pending").toLowerCase();
+      if (curStatus === "paid" && isSuccess) continue;
+
+      const { error: updErr } = await supabase
+        .from("orders")
+        .update({ status: targetOrderStatus, updated_at: nowIso })
+        .eq("id", orderRow.id);
+      if (!updErr) updatedOrders++;
     }
   }
 

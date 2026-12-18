@@ -65,15 +65,16 @@ export const AddEventModal: React.FC = () => {
     ? stores
     : stores.filter(
         (s) =>
-          s.ownerId === currentUser.id ||
-          (currentUser.assignedStoreId && s.id === currentUser.assignedStoreId) ||
-          (selectedStoreId && s.id === selectedStoreId)
+          (currentUser?.id &&
+            currentUser.id !== 'guest_user' &&
+            (s.ownerId === currentUser.id || (s as any).promoterId === currentUser.id)) ||
+          (currentUser.assignedStoreId && s.id === currentUser.assignedStoreId)
       );
 
-  const storesToChoose = userOwnedStores.length > 0 ? userOwnedStores : stores;
+  const storesToChoose = isAdmin ? stores : userOwnedStores;
 
   const defaultStoreId =
-    selectedStoreId && stores.some((s) => s.id === selectedStoreId)
+    selectedStoreId && storesToChoose.some((s) => s.id === selectedStoreId)
       ? selectedStoreId
       : storesToChoose.length > 0
       ? storesToChoose[0].id
@@ -87,7 +88,9 @@ export const AddEventModal: React.FC = () => {
   const [description, setDescription] = useState<string>('');
   const [date, setDate] = useState<string>(() => getDefaultFutureEventDate(1, 18, 0));
   const [location, setLocation] = useState<string>(
-    storesToChoose[0] ? `${storesToChoose[0].name} (${storesToChoose[0].location})` : 'Pretoria CBD'
+    storesToChoose[0]
+      ? `${storesToChoose[0].name} (${storesToChoose[0].location})`
+      : currentUser?.organisationName || 'Venue TBA'
   );
   const [earlyBirdPrice, setEarlyBirdPrice] = useState<string>('');
   const [earlyBirdVipPrice, setEarlyBirdVipPrice] = useState<string>('');
@@ -161,7 +164,7 @@ export const AddEventModal: React.FC = () => {
       setLocation(
         storesToChoose[0]
           ? `${storesToChoose[0].name} (${storesToChoose[0].location})`
-          : 'Pretoria CBD'
+          : currentUser?.organisationName || 'Venue TBA'
       );
       setEarlyBirdPrice('');
       setEarlyBirdVipPrice('');
@@ -383,7 +386,10 @@ export const AddEventModal: React.FC = () => {
   const isStaff =
     isAdmin ||
     roleLower === 'promoter' ||
-    roleLower === 'event organiser';
+    roleLower === 'event organiser' ||
+    roleLower === 'organizer' ||
+    roleLower === 'seller' ||
+    roleLower === 'vendor';
 
   if (!isStaff) {
     return (
@@ -513,25 +519,30 @@ export const AddEventModal: React.FC = () => {
                   >
                     Standalone Event
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setHasStoreAttachment(true);
-                      const targetId = storeId || storesToChoose[0]?.id || '';
-                      setStoreId(targetId);
-                      const sel = stores.find((s) => s.id === targetId);
-                      if (sel && !isEditing) {
-                        setLocation(sel.name + (sel.location ? ` - ${sel.location}` : ''));
-                      }
-                    }}
-                    className={`py-1.5 px-2 rounded-md font-bold text-[10px] transition cursor-pointer text-center ${
-                      hasStoreAttachment
-                        ? 'bg-[#FACC15] text-black shadow font-black'
-                        : 'text-gray-400 hover:text-white'
-                    }`}
-                  >
-                    Under Shop / Store
-                  </button>
+                  {storesToChoose.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setHasStoreAttachment(true);
+                        const targetId =
+                          (storeId && storesToChoose.some((s) => s.id === storeId) ? storeId : '') ||
+                          storesToChoose[0]?.id ||
+                          '';
+                        setStoreId(targetId);
+                        const sel = storesToChoose.find((s) => s.id === targetId);
+                        if (sel && !isEditing) {
+                          setLocation(sel.name + (sel.location ? ` - ${sel.location}` : ''));
+                        }
+                      }}
+                      className={`py-1.5 px-2 rounded-md font-bold text-[10px] transition cursor-pointer text-center ${
+                        hasStoreAttachment
+                          ? 'bg-[#FACC15] text-black shadow font-black'
+                          : 'text-gray-400 hover:text-white'
+                      }`}
+                    >
+                      Under Shop / Store
+                    </button>
+                  )}
                 </div>
 
                 {hasStoreAttachment && (

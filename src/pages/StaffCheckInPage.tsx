@@ -135,10 +135,19 @@ export const StaffCheckInPage: React.FC = () => {
   const wakeLockRef = useRef<any>(null);
   const overlayTimerRef = useRef<any>(null);
 
+  const roleLower = (currentUser?.role || '').toLowerCase();
   const isStaffOrAdmin = Boolean(
     (firebaseUser && isUserVerifiedAdminSession(currentUser, firebaseUser.email)) ||
-      currentUser.role === 'Promoter' ||
-      currentUser.role === 'Staff' ||
+      roleLower === 'promoter' ||
+      roleLower === 'event organiser' ||
+      roleLower === 'organizer' ||
+      roleLower === 'seller' ||
+      roleLower === 'vendor' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager' ||
+      roleLower === 'shop worker' ||
+      roleLower === 'worker' ||
+      roleLower === 'staff' ||
       (currentUser as any).isStaff === true
   );
 

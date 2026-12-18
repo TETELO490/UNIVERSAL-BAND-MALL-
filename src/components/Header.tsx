@@ -17,6 +17,8 @@ export const Header: React.FC = () => {
     lockApp,
     wipeAndReset,
     setActiveModal,
+    setEditingStore,
+    stores,
     customLogoUrl,
     updateCustomLogo,
   } = useApp();
@@ -53,6 +55,14 @@ export const Header: React.FC = () => {
   const isPromoter =
     isLoggedIn &&
     (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
+  const isSeller = isLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
+  const sellerStore = isSeller
+    ? stores.find(
+        (s) =>
+          (currentUser?.assignedStoreId && s.id === currentUser.assignedStoreId) ||
+          (currentUser?.id && currentUser.id !== 'guest_user' && (s.ownerId === currentUser.id || s.promoterId === currentUser.id))
+      )
+    : undefined;
   const isWorker =
     isLoggedIn &&
     (roleLower === 'worker' || roleLower === 'staff' || roleLower === 'shop worker' || roleLower === 'manager' || roleLower === 'store manager');
@@ -239,20 +249,22 @@ export const Header: React.FC = () => {
                   <span>App Icon & Preview</span>
                 </button>
 
-                <button
-                  onClick={() => {
-                    setDropdownOpen(false);
-                    if (roleLower === 'driver') {
-                      navigateTo('/');
-                    } else {
-                      setActiveModal('driver-dashboard');
-                    }
-                  }}
-                  className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold border-t border-b border-white/5 py-2.5"
-                >
-                  <Bike className="w-4 h-4 text-[#FACC15]" />
-                  <span>🛵 Courier & Driver Hub</span>
-                </button>
+                {(roleLower === 'driver' || isAdmin) && (
+                  <button
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      if (roleLower === 'driver') {
+                        navigateTo('/');
+                      } else {
+                        setActiveModal('driver-dashboard');
+                      }
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold border-t border-b border-white/5 py-2.5"
+                  >
+                    <Bike className="w-4 h-4 text-[#FACC15]" />
+                    <span>🛵 Courier & Driver Hub</span>
+                  </button>
+                )}
 
                 {/* Staff / Promoter Controls */}
                 {(isAdmin || isPromoter) && (
@@ -306,13 +318,32 @@ export const Header: React.FC = () => {
                   </button>
                 )}
 
+                {/* Seller / Store Vendor Quick Access */}
+                {isSeller && (
+                  <button
+                    onClick={() => {
+                      setDropdownOpen(false);
+                      if (sellerStore) {
+                        navigateTo(`/store/${sellerStore.id}`);
+                      } else {
+                        setEditingStore(null);
+                        setActiveModal('store-manager');
+                      }
+                    }}
+                    className="w-full text-left px-3 py-2 text-xs text-[#FACC15] hover:bg-white/5 flex items-center gap-2 font-bold"
+                  >
+                    <Store className="w-3.5 h-3.5 text-[#FACC15]" />
+                    <span>{sellerStore ? `My Store (${sellerStore.name})` : 'Register Your Store'}</span>
+                  </button>
+                )}
+
                 {/* Worker Specific Portal */}
                 {isWorker && (
                   <button
                     onClick={() => {
                       setDropdownOpen(false);
                       if (currentUser?.assignedStoreId) {
-                        navigateTo(`/stores/${currentUser.assignedStoreId}`);
+                        navigateTo(`/store/${currentUser.assignedStoreId}`);
                       } else {
                         navigateTo('/');
                       }

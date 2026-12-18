@@ -44,6 +44,7 @@ export const DiscoverPage: React.FC = () => {
       isAuthorizedAdminEmail(currentUser?.email)
   );
   const isPromoter = isUserLoggedIn && (roleLower === 'promoter' || roleLower === 'event organiser');
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
 
   const handleGetTicket = (e: React.MouseEvent, event: EventItem) => {
     e.stopPropagation();
@@ -146,7 +147,11 @@ export const DiscoverPage: React.FC = () => {
         {/* Horizontal list of stores */}
         <div className="flex items-start gap-4 overflow-x-auto pb-2 scrollbar-none no-scrollbar -mx-4 px-4">
           {stores.map((store) => {
-            const canManageThisStore = isAdmin || (isPromoter && currentUser.assignedStoreId === store.id);
+            const canManageThisStore =
+              isAdmin ||
+              ((isPromoter || isSeller) &&
+                (currentUser.assignedStoreId === store.id ||
+                  (currentUser.id && currentUser.id !== 'guest_user' && store.ownerId === currentUser.id)));
 
             return (
               <div

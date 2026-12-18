@@ -92,8 +92,8 @@ export const CheckInPage: React.FC = () => {
       return;
     }
 
-    // Requirement 4: A reservation can ONLY be collected at its own storeId
-    if (isPromoter && res.storeId !== promoterStoreId) {
+    // Requirement 4: A reservation can ONLY be collected at its own owned store / event venue
+    if (isPromoter && (!res.storeId || !ownedStoreIds.has(res.storeId))) {
       setFeedback({
         message: `UNAUTHORIZED LOCATION: This reservation is for ${res.storeName}. It can ONLY be collected at ${res.storeName}!`,
         type: 'error',
@@ -152,8 +152,12 @@ export const CheckInPage: React.FC = () => {
       roleLower === 'event organiser' ||
       roleLower === 'organizer' ||
       roleLower === 'seller' ||
+      roleLower === 'vendor' ||
       roleLower === 'store manager' ||
-      roleLower === 'manager');
+      roleLower === 'manager' ||
+      roleLower === 'shop worker' ||
+      roleLower === 'worker' ||
+      roleLower === 'staff');
   const ownedStoreIds = useMemo(
     () => getUserOwnedStoreIds(currentUser, stores),
     [currentUser, stores]

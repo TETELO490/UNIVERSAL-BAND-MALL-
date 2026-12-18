@@ -16,6 +16,7 @@ async function startServer() {
   const PORT = Number(process.env.PORT) || 3000;
 
   app.disable('x-powered-by');
+  app.set('trust proxy', true);
 
   const parseAllowedOriginList = (): Set<string> => {
     const origins = new Set<string>([
@@ -141,6 +142,16 @@ async function startServer() {
     }
     res.status(404).json({ error: 'assetlinks.json not configured' });
   });
+
+  // Capture exact untouched wire bytes for Pay@ webhook routes BEFORE express.json parses anything,
+  // so signature verification ALWAYS hashes the exact raw body bytes received.
+  app.use(
+    ['/api/payat-webhook', '/api/payat-webhook/refund', '/api/payat-webhookrefund', '/payat-webhook', '/payat-webhook/refund'],
+    express.raw({
+      type: '*/*',
+      limit: '2mb',
+    })
+  );
 
   app.use(
     express.json({
@@ -2063,15 +2074,40 @@ async function startServer() {
 
     try {
       const orderRefs = Array.from(new Set([metaOrderId, merchantReference, paymentKey].filter(Boolean)));
+      const matchedOrderMap = new Map<string, any>();
+
       for (const ref of orderRefs) {
         const { data: orderRow } = await supabaseServerClient
           .from('orders')
           .select('*')
           .eq('id', ref)
           .maybeSingle();
+        if (orderRow) matchedOrderMap.set(orderRow.id, orderRow);
+      }
 
-        if (!orderRow) continue;
+      if (matchedOrderMap.size === 0 && paymentKey) {
+        const { data: byOrderPayKey } = await supabaseServerClient
+          .from('orders')
+          .select('*')
+          .filter('data->>payatPaymentKey', 'eq', paymentKey)
+          .limit(3);
+        for (const row of byOrderPayKey || []) {
+          matchedOrderMap.set(row.id, row);
+        }
+      }
 
+      if (matchedOrderMap.size === 0 && merchantReference) {
+        const { data: byOrderNum } = await supabaseServerClient
+          .from('orders')
+          .select('*')
+          .filter('data->>orderNumber', 'eq', merchantReference)
+          .limit(3);
+        for (const row of byOrderNum || []) {
+          matchedOrderMap.set(row.id, row);
+        }
+      }
+
+      for (const orderRow of matchedOrderMap.values()) {
         if (orderRow.data && typeof orderRow.data === 'object') {
           const cur = String(orderRow.data.paymentStatus || orderRow.data.status || 'pending').toLowerCase();
           if (cur === 'paid' && isSuccess) continue;
@@ -2171,11 +2207,133 @@ async function startServer() {
     return { updatedOrders, updatedTickets };
   };
 
+  const buildIncomingRequestUriCandidates = (req: any): string[] => {
+    const candidates = new Set<string>();
+
+    const firstHeader = (name: string): string => {
+      const val = req.headers?.[name];
+      const str = Array.isArray(val) ? val[0] : val;
+      return String(str || '').split(',')[0].trim();
+    };
+
+    const protos = new Set<string>();
+    const hosts = new Set<string>();
+    const pathTargets = new Set<string>();
+
+    // Parse RFC 7239 Forwarded header if present (e.g. proto=https;host=example.com)
+    const forwardedHeader = firstHeader('forwarded');
+    if (forwardedHeader) {
+      for (const part of forwardedHeader.split(';')) {
+        const eqIdx = part.indexOf('=');
+        if (eqIdx <= 0) continue;
+        const k = part.slice(0, eqIdx).trim().toLowerCase();
+        const v = part.slice(eqIdx + 1).trim().replace(/^"|"$/g, '');
+        if (k === 'proto' && (v === 'http' || v === 'https')) protos.add(v);
+        if (k === 'host' && v) hosts.add(v);
+      }
+    }
+
+    // Scheme/protocol candidates from incoming request as it arrives
+    const xfProto = firstHeader('x-forwarded-proto').toLowerCase();
+    const xfScheme = firstHeader('x-forwarded-scheme').toLowerCase();
+    const xUrlScheme = firstHeader('x-url-scheme').toLowerCase();
+    if (xfProto === 'http' || xfProto === 'https') protos.add(xfProto);
+    if (xfScheme === 'http' || xfScheme === 'https') protos.add(xfScheme);
+    if (xUrlScheme === 'http' || xUrlScheme === 'https') protos.add(xUrlScheme);
+    const cfVisitor = String(req.headers?.['cf-visitor'] || '').trim();
+    if (cfVisitor) {
+      try {
+        const parsedCf = JSON.parse(cfVisitor);
+        if (parsedCf?.scheme === 'http' || parsedCf?.scheme === 'https') {
+          protos.add(parsedCf.scheme);
+        }
+      } catch {}
+    }
+    if (req.protocol === 'http' || req.protocol === 'https') protos.add(req.protocol);
+    protos.add('https');
+
+    // Host candidates from incoming request
+    const xfHost = firstHeader('x-forwarded-host');
+    const xOrigHost = firstHeader('x-original-host');
+    const xHost = firstHeader('x-host');
+    const rawHost = String(req.get?.('host') || req.headers?.host || '').trim();
+    const xfPort = firstHeader('x-forwarded-port');
+    for (const h of [xfHost, xOrigHost, xHost, rawHost]) {
+      if (!h) continue;
+      hosts.add(h);
+      if (xfPort && !h.includes(':')) {
+        hosts.add(`${h}:${xfPort}`);
+      }
+    }
+
+    // Path + query candidates from incoming request
+    const reqOrigUrl = String(req.originalUrl || req.url || '/');
+    const reqUrl = String(req.url || reqOrigUrl || '/');
+    const xfPrefix = firstHeader('x-forwarded-prefix').replace(/\/+$/, '');
+    const headerPaths = [
+      reqOrigUrl,
+      reqUrl,
+      firstHeader('x-original-url'),
+      firstHeader('x-rewrite-url'),
+      firstHeader('x-forwarded-uri'),
+      firstHeader('x-envoy-original-path'),
+      firstHeader('x-forwarded-path'),
+    ];
+    if (xfPrefix) {
+      headerPaths.push(`${xfPrefix}${reqOrigUrl.startsWith('/') ? reqOrigUrl : `/${reqOrigUrl}`}`);
+    }
+
+    for (const rawP of headerPaths) {
+      const p = String(rawP || '').trim();
+      if (!p) continue;
+      if (/^https?:\/\//i.test(p)) {
+        candidates.add(p);
+        try {
+          const parsedFull = new URL(p);
+          pathTargets.add(`${parsedFull.pathname}${parsedFull.search}`);
+        } catch {}
+      } else {
+        const normalizedP = p.startsWith('/') ? p : `/${p}`;
+        pathTargets.add(normalizedP);
+        // Trailing-slash vs non-trailing-slash variants preserving query string
+        const qIdx = normalizedP.indexOf('?');
+        const pathname = qIdx >= 0 ? normalizedP.slice(0, qIdx) : normalizedP;
+        const search = qIdx >= 0 ? normalizedP.slice(qIdx) : '';
+        if (pathname.length > 1 && pathname.endsWith('/')) {
+          pathTargets.add(`${pathname.slice(0, -1)}${search}`);
+        } else if (pathname.length > 1 && !pathname.endsWith('/')) {
+          pathTargets.add(`${pathname}/${search}`);
+        }
+      }
+    }
+
+    for (const proto of protos) {
+      for (const host of hosts) {
+        for (const pt of pathTargets) {
+          candidates.add(`${proto}://${host}${pt}`);
+        }
+      }
+    }
+
+    const envAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
+    if (envAppUrl && /^https?:\/\//i.test(envAppUrl)) {
+      try {
+        const envOrigin = new URL(envAppUrl).origin;
+        for (const pt of pathTargets) {
+          candidates.add(`${envOrigin}${pt}`);
+        }
+      } catch {}
+    }
+
+    return Array.from(candidates);
+  };
+
   // Pay@ E-Pay Webhook Callback Endpoints (/api/payat-webhook and /api/payat-webhook/refund)
   // Spec verification (fail-closed, HEX format only):
   //   1. PAYAT_WEBHOOK_SECRET MUST be configured
   //   2. Timestamp validation: |now - X-Timestamp| <= 300000 ms (handles ms or sec)
-  //   3. Signature validation: HEX-encoded HMAC-SHA256(secret, HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + raw_request_body)
+  //   3. Signature validation over exact incoming request URI & raw request body bytes:
+  //      HEX-encoded HMAC-SHA256(secret, HTTP_METHOD + "&" + FULL_URI + "&" + X-Timestamp + "&" + raw_request_body)
   //   4. Idempotent using paymentKey / refundKey; marks order/ticket paid in Supabase and returns HTTP 200 within 2s
   const handlePayAtWebhook = async (req: any, res: express.Response) => {
     try {
@@ -2207,24 +2365,21 @@ async function startServer() {
         return;
       }
 
-      const proto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https').split(',')[0].trim();
-      const host = String(req.headers['x-forwarded-host'] || req.get('host') || '').split(',')[0].trim();
-      const candidateUris = new Set<string>();
-      if (host) {
-        candidateUris.add(`${proto}://${host}${req.originalUrl}`);
-        candidateUris.add(`https://${host}${req.originalUrl}`);
-      }
-      const envAppUrl = String(process.env.APP_URL || '').trim().replace(/\/+$/, '');
-      if (envAppUrl && /^https?:\/\//i.test(envAppUrl)) {
-        try {
-          candidateUris.add(`${new URL(envAppUrl).origin}${req.originalUrl}`);
-        } catch {}
-      }
-
-      const rawBodyBuf = Buffer.isBuffer(req.rawBody)
+      // Always verify over the exact untouched raw request body bytes (never re-serialized JSON)
+      const rawBodyBuf: Buffer | null = Buffer.isBuffer(req.body)
+        ? req.body
+        : Buffer.isBuffer(req.rawBody)
         ? req.rawBody
-        : Buffer.from(JSON.stringify(req.body || {}), 'utf8');
+        : typeof req.body === 'string'
+        ? Buffer.from(req.body, 'utf8')
+        : null;
 
+      if (!rawBodyBuf) {
+        res.status(400).json({ success: false, error: 'Missing raw webhook request body.' });
+        return;
+      }
+
+      const candidateUris = buildIncomingRequestUriCandidates(req);
       const incomingBuf = Buffer.from(incomingHex, 'utf8');
       let hexSignatureValid = false;
 
@@ -2247,7 +2402,15 @@ async function startServer() {
         return;
       }
 
-      const payload = req.body || {};
+      let payload: Record<string, any> = {};
+      try {
+        const rawText = rawBodyBuf.toString('utf8');
+        payload = rawText.trim() ? JSON.parse(rawText) : {};
+      } catch {
+        res.status(400).json({ success: false, error: 'Invalid JSON webhook payload.' });
+        return;
+      }
+
       const refundKey = String(payload.refundKey || '').trim();
       const paymentKey = String(payload.paymentKey || '').trim();
       const idempotencyEntityKey = refundKey ? `refund:${refundKey}` : paymentKey;
@@ -2334,6 +2497,8 @@ async function startServer() {
   app.post('/api/payat-webhook', handlePayAtWebhook);
   app.post('/api/payat-webhook/refund', handlePayAtWebhook);
   app.post('/api/payat-webhookrefund', handlePayAtWebhook);
+  app.post('/payat-webhook', handlePayAtWebhook);
+  app.post('/payat-webhook/refund', handlePayAtWebhook);
 
   app.post('/api/account/delete', async (req, res) => {
     try {

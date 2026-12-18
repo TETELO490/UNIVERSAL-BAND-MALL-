@@ -104,6 +104,16 @@ export const StoresPage: React.FC = () => {
       isAuthorizedAdminEmail(currentUser?.email)
   );
   const isPromoter = isUserLoggedIn && (roleLower === 'promoter' || roleLower === 'event organiser');
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
+  const sellerStore = useMemo(() => {
+    if (!isSeller) return undefined;
+    const uidVal = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+    return stores.find(
+      (s) =>
+        (currentUser?.assignedStoreId && s.id === currentUser.assignedStoreId) ||
+        (uidVal && (s.ownerId === uidVal || s.promoterId === uidVal))
+    );
+  }, [isSeller, stores, currentUser?.assignedStoreId, currentUser?.id]);
 
   // Available upcoming events (filter out expired: events before today disappear from discovery)
   const safeEvents = Array.isArray(events) ? events : [];
@@ -398,17 +408,30 @@ export const StoresPage: React.FC = () => {
                 Official Universal Band cashless stores, bars & food stalls
               </p>
             </div>
-            {isAdmin && (
+            {(isAdmin || isSeller) && (
               <button
                 type="button"
                 onClick={() => {
-                  setEditingStore(null);
-                  setActiveModal('store-manager');
+                  if (!isAdmin && isSeller && sellerStore) {
+                    navigateTo(`/store/${sellerStore.id}`);
+                  } else {
+                    setEditingStore(null);
+                    setActiveModal('store-manager');
+                  }
                 }}
                 className="inline-flex items-center gap-1 bg-[#FACC15] hover:bg-yellow-400 text-black font-extrabold text-[10px] px-2.5 py-1 rounded-full shadow-md transition cursor-pointer"
               >
-                <Plus className="w-3 h-3 stroke-[3]" />
-                <span>Add Store</span>
+                {!isAdmin && isSeller && sellerStore ? (
+                  <>
+                    <StoreIcon className="w-3 h-3 stroke-[2.5]" />
+                    <span>My Store</span>
+                  </>
+                ) : (
+                  <>
+                    <Plus className="w-3 h-3 stroke-[3]" />
+                    <span>{isSeller && !isAdmin ? 'Register Store' : 'Add Store'}</span>
+                  </>
+                )}
               </button>
             )}
           </div>

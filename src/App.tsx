@@ -212,8 +212,16 @@ const AppContent: React.FC = () => {
   const isPromoter =
     isUserLoggedIn &&
     (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
   const isDriver = isUserLoggedIn && roleLower === 'driver';
-  const isStaff = isAdmin || isPromoter;
+  const isWorkerOrManager =
+    isUserLoggedIn &&
+    (roleLower === 'shop worker' ||
+      roleLower === 'worker' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager' ||
+      roleLower === 'staff');
+  const isStaff = isAdmin || isPromoter || isSeller || isWorkerOrManager;
 
   const hasRegistered = currentUser?.isRegistered || localStorage.getItem('ub_has_registered') === 'true';
 
@@ -433,10 +441,25 @@ const AppContent: React.FC = () => {
       return isAdmin ? <AdminConsoleModal /> : <StoresPage />;
     }
     if (currentRoute === '/dashboard' || currentRoute.startsWith('/dashboard')) {
-      return isAdmin ? <AdminConsoleModal /> : isStaff ? <PromoterDashboardModal /> : <ProfilePage />;
+      return isAdmin ? (
+        <AdminConsoleModal />
+      ) : isDriver ? (
+        <DriverDashboardModal
+          isOpen={true}
+          embedded={true}
+          onClose={() => navigateTo('/stores')}
+          onShopMall={() => navigateTo('/stores')}
+        />
+      ) : isPromoter ? (
+        <PromoterDashboardModal />
+      ) : isSeller || isWorkerOrManager ? (
+        <StoreDetailPage />
+      ) : (
+        <ProfilePage />
+      );
     }
     if (currentRoute === '/promoter' || currentRoute.startsWith('/promoter')) {
-      return isStaff ? <PromoterDashboardModal /> : <ProfilePage />;
+      return isAdmin || isPromoter ? <PromoterDashboardModal /> : <ProfilePage />;
     }
     if (currentRoute === '/api-settings') {
       return isAdmin ? <ApiSettingsPage /> : <ProfilePage />;

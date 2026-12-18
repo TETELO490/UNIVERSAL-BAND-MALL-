@@ -47,6 +47,7 @@ export const ProfilePage: React.FC = () => {
     currentUser,
     userWalletDoc,
     firebaseUser,
+    stores,
     tickets,
     mallOrders,
     signInWithGoogle,
@@ -54,6 +55,7 @@ export const ProfilePage: React.FC = () => {
     deleteMyAccount,
     setActiveModal,
     setEditingEvent,
+    setEditingStore,
     navigateTo,
   } = useApp();
 
@@ -80,6 +82,24 @@ export const ProfilePage: React.FC = () => {
   const isPromoter =
     isUserLoggedIn &&
     (roleLower === 'promoter' || roleLower === 'event organiser' || roleLower === 'organizer');
+  const isSeller = isUserLoggedIn && (roleLower === 'seller' || roleLower === 'vendor');
+  const isWorkerOrManager =
+    isUserLoggedIn &&
+    (roleLower === 'shop worker' ||
+      roleLower === 'worker' ||
+      roleLower === 'manager' ||
+      roleLower === 'store manager' ||
+      roleLower === 'staff');
+  const isDriver = isUserLoggedIn && roleLower === 'driver';
+  const sellerStore = useMemo(() => {
+    if (!isUserLoggedIn) return undefined;
+    const uidVal = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+    return stores.find(
+      (s) =>
+        (currentUser?.assignedStoreId && s.id === currentUser.assignedStoreId) ||
+        (uidVal && (s.ownerId === uidVal || s.promoterId === uidVal))
+    );
+  }, [isUserLoggedIn, stores, currentUser?.assignedStoreId, currentUser?.id]);
   const isStaffOrAbove = isAdmin || isPromoter;
 
   const [googleError, setGoogleError] = useState<string | null>(null);
@@ -366,6 +386,73 @@ export const ProfilePage: React.FC = () => {
             icon: Radio,
             iconColor: 'text-emerald-400',
             action: () => navigateTo('/staff/check-in'),
+          },
+        ]
+      : []),
+
+    // Store Vendor (Seller) Store Controls
+    ...(isSeller && !isStaffOrAbove
+      ? [
+          sellerStore
+            ? {
+                id: 'seller-my-store',
+                title: `My Store · ${sellerStore.name}`,
+                icon: Store,
+                iconColor: 'text-[#FACC15]',
+                action: () => navigateTo(`/store/${sellerStore.id}`),
+              }
+            : {
+                id: 'seller-register-store',
+                title: 'Register Your Store',
+                icon: PlusCircle,
+                iconColor: 'text-[#FACC15]',
+                action: () => {
+                  setEditingStore(null);
+                  setActiveModal('store-manager');
+                },
+              },
+          {
+            id: 'seller-manage-stores',
+            title: 'My Managed Stores',
+            icon: LayoutGrid,
+            iconColor: 'text-[#FACC15]',
+            action: () => setActiveModal('my-stores'),
+          },
+        ]
+      : []),
+
+    // Shop Worker / Store Manager Workplace Shortcut
+    ...(isWorkerOrManager && !isStaffOrAbove && !isSeller
+      ? [
+          sellerStore
+            ? {
+                id: 'worker-workplace-store',
+                title: `My Workplace Store · ${sellerStore.name}`,
+                icon: Store,
+                iconColor: 'text-emerald-400',
+                action: () => navigateTo(`/store/${sellerStore.id}`),
+              }
+            : currentUser?.assignedStoreId
+            ? {
+                id: 'worker-workplace-id',
+                title: `My Workplace Store · ${currentUser?.assignedStoreName || 'Assigned Shop'}`,
+                icon: Store,
+                iconColor: 'text-emerald-400',
+                action: () => navigateTo(`/store/${currentUser.assignedStoreId}`),
+              }
+            : null,
+        ].filter(Boolean) as any[]
+      : []),
+
+    // Driver Dashboard Shortcut
+    ...(isDriver
+      ? [
+          {
+            id: 'driver-orders-hub',
+            title: 'Delivery Driver Hub & Active Runs',
+            icon: LayoutGrid,
+            iconColor: 'text-[#FACC15]',
+            action: () => navigateTo('/'),
           },
         ]
       : []),

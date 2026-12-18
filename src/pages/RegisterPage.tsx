@@ -267,8 +267,14 @@ export const RegisterPage: React.FC = () => {
             createdAt: new Date().toISOString(),
           }, { merge: true });
         }
-      } catch (dbErr) {
+      } catch (dbErr: any) {
         console.warn('Firestore write notice:', dbErr);
+        if (!isCustomer) {
+          throw new Error(
+            dbErr?.message ||
+              'Your account was created, but we could not submit your vendor details to the approval queue. Please try logging in or contact support.'
+          );
+        }
       }
 
       // Also persist to local cache for instant reload
@@ -445,11 +451,19 @@ export const RegisterPage: React.FC = () => {
           <div className="space-y-2 pt-2">
             <button
               type="button"
-              onClick={() => navigateTo('/')}
+              onClick={() => navigateTo('/login')}
               className="w-full py-3.5 bg-[#FACC15] hover:bg-yellow-400 text-black font-black text-xs rounded-2xl shadow-xl transition cursor-pointer flex items-center justify-center gap-2 active:scale-95"
             >
-              <span>Browse Discovery as Guest</span>
+              <span>Go to Log In (Once Approved)</span>
               <ArrowRight className="w-4 h-4 stroke-[3]" />
+            </button>
+
+            <button
+              type="button"
+              onClick={() => navigateTo('/')}
+              className="w-full py-3 bg-white/5 hover:bg-white/10 border border-white/10 text-white font-bold text-xs rounded-2xl transition cursor-pointer flex items-center justify-center gap-2"
+            >
+              <span>Browse Discovery as Guest</span>
             </button>
 
             <button

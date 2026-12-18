@@ -70,6 +70,7 @@ import { EventQrShareCard } from '../components/events/EventQrShareCard';
 export const StoreDetailPage: React.FC = () => {
   const {
     selectedStoreId,
+    currentRoute,
     stores,
     events,
     tickets,
@@ -276,10 +277,17 @@ export const StoreDetailPage: React.FC = () => {
     }
   };
 
-  const store = selectedStoreId
-    ? stores.find((s) => s.id === selectedStoreId)
-    : stores[0];
   const currentWalletId = currentUser?.id && currentUser.id !== 'guest_user' ? currentUser.id : '';
+  const routeStoreIdMatch = (currentRoute || '').match(/^\/stores?\/([^/?#]+)/i)?.[1];
+  const effectiveStoreId =
+    selectedStoreId || (routeStoreIdMatch ? decodeURIComponent(routeStoreIdMatch) : null);
+  const store = effectiveStoreId
+    ? stores.find((s) => s.id === effectiveStoreId)
+    : stores.find(
+        (s) =>
+          (currentUser?.assignedStoreId && s.id === currentUser.assignedStoreId) ||
+          (currentWalletId && (s.ownerId === currentWalletId || s.promoterId === currentWalletId))
+      ) || stores[0];
   const userAge = getUserAge(currentUser);
 
   const roleLower = (currentUser?.role || '').toLowerCase();
@@ -1193,17 +1201,21 @@ export const StoreDetailPage: React.FC = () => {
               </button>
             )}
 
-            {/* Menu Items & Events - Owner Only */}
+            {/* Menu Item Creation - Owner & Manager */}
+            {(isOwner || isManager) && (
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="bg-[#FACC15] hover:bg-yellow-400 active:scale-95 text-black font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow transition cursor-pointer"
+              >
+                <Plus className="w-4 h-4 stroke-[3]" />
+                <span>Add Food / Drink</span>
+              </button>
+            )}
+
+            {/* Events, Pricing & Delete - Owner Only */}
             {isOwner && (
               <>
-                <button
-                  type="button"
-                  onClick={() => setShowAddModal(true)}
-                  className="bg-[#FACC15] hover:bg-yellow-400 active:scale-95 text-black font-extrabold text-xs px-3.5 py-2 rounded-xl flex items-center gap-1.5 shadow transition cursor-pointer"
-                >
-                  <Plus className="w-4 h-4 stroke-[3]" />
-                  <span>Add Food / Drink</span>
-                </button>
 
                 <button
                   type="button"
@@ -1449,7 +1461,7 @@ export const StoreDetailPage: React.FC = () => {
           ) : filteredItems.length === 0 ? (
             <div className="p-8 text-center text-gray-400 text-xs bg-[#1A1A1A] rounded-2xl border border-white/5">
               <p className="mb-2">No items found matching the selected filter.</p>
-              {isOwner && (
+              {(isOwner || isManager) && (
                 <button
                   type="button"
                   onClick={() => setShowAddModal(true)}
